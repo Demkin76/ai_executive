@@ -1,5 +1,7 @@
 from functools import lru_cache
 from typing import Literal
+from datetime import datetime
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -20,6 +22,19 @@ class Settings(BaseSettings):
     stt_model: str = ''
     speech_external_data_consent: bool = False
     session_hours: int = 12
+    public_demo: bool = False
+    demo_now: datetime | None = None
+
+    @model_validator(mode='after')
+    def validate_demo(self):
+        if self.demo_now:
+            if self.demo_now.tzinfo is None:
+                raise ValueError('DEMO_NOW requires a timezone')
+            if self.mode != 'DEMO' or self.external_actions_enabled:
+                raise ValueError('Demo clock requires DEMO with external actions disabled')
+        if self.public_demo and (self.mode != 'DEMO' or self.external_actions_enabled or self.llm_external_data_consent or self.meeting_external_data_consent or self.speech_external_data_consent or self.paid_meetings_enabled):
+            raise ValueError('Public demo requires DEMO and all external capabilities disabled')
+        return self
 
 @lru_cache
 def settings():

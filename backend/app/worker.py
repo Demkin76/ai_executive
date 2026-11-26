@@ -104,6 +104,30 @@ def build_telegram_bot(pid):
         for task in tasks[:8]:
             send(chat_id,f'{task.title}\n{task.status} · {task.due_at or "уточнить срок"}\nID: {task.id}',buttons([('Принял','ta:'+task.id),('Выполнено','td:'+task.id),('Сообщить проблему','tp:'+task.id),('Запросить перенос','tl:'+task.id)]))
         if len(tasks)>8: send(chat_id,'Продолжение списка',buttons([('Следующие поручения','page:'+str(page+1))]))
+    def show_action(db,chat_id,a):
+        from .services import scoped
+        p=a.payload;lines=[a.reason]
+        for key,label in [('to','Получатель'),('subject','Тема'),('body','Текст'),('title','Название'),('text','Сообщение'),('due_at','Срок'),('start','Начало'),('end','Окончание')]:
+            if p.get(key): lines.append(label+': '+str(p[key]))
+        if p.get('attendees'): lines.append('Приглашения по почте: '+', '.join(p['attendees']))
+        if p.get('cancelled_attendees'): lines.append('Отмена приглашений по почте: '+', '.join(p['cancelled_attendees']))
+        if p.get('duplicate_of'): lines.append('Связать источник с существующим поручением; его срок и статус сохраняются.')
+        if p.get('protocol'):
+            protocol=p['protocol']
+            for field,label in [('title','Встреча'),('date','Дата'),('participants','Участники'),('topics','Темы'),('decisions','Решения'),('agreements','Договорённости'),('risks','Риски'),('open_questions','Вопросы')]:
+                value=protocol.get(field)
+                if value: lines.append(label+': '+('; '.join(value) if isinstance(value,list) else str(value)))
+            for t in p['protocol'].get('tasks',[]):
+                linked=scoped(db,Task,pid,t['duplicate_of']) if t.get('duplicate_of') else None
+                owner=linked.employee_id if linked else t.get('employee_id')
+                due=linked.due_at if linked else t.get('due_at')
+                e=db.get(Employee,owner) if owner else None
+                lines.append(f'{t["title"]} — {e.name if e else "Уточнить исполнителя"} — {due or "Уточнить срок"}\nОписание: {t.get("description", "")}\nПриоритет: {t.get("priority", "normal")}\nИсточник: {t["evidence"]}')
+                if linked: lines.append('Добавить источник к существующему поручению; его исполнитель, срок и статус сохраняются.')
+                elif t.get('create_separate'): lines.append('Создать отдельное поручение по явному решению руководителя.')
+        preview='\n\n'.join(lines)
+        if len(preview)>20000: send(chat_id,'Объёмное действие: просмотрите полный текст и утвердите его в веб-интерфейсе.')
+        else: send(chat_id,preview+'\n\nРежим: '+settings().mode+'\nПодтверждение относится только к этому тексту и действует 30 минут после утверждения.\nКоманда подтверждения: /approve '+a.id+' '+a.content_hash[:12],buttons([('Утвердить','ok:'+a.id+':'+a.content_hash[:12]),('Отклонить','no:'+a.id)]))
     @bot.message_handler(func=lambda m:True)
     def message(m):
         if m.chat.type!='private': return
@@ -115,6 +139,26 @@ def build_telegram_bot(pid):
                     e.telegram_id=str(m.from_user.id);e.invite_hash=None;e.invite_expires=None;db.commit();send(m.chat.id,'Профиль привязан. /tasks — ваши поручения. /accept ID, /done ID, /problem ID текст, /deadline ID новый срок.');return
             if role=='unknown': return
             audit(db,pid,'telegram_in','received','Входящее сообщение; содержимое не журналируется',actor=role);db.commit()
+            if txt.split(' ',1)[0] in ('/protocol','/review','/approve'):
+                if role!='manager': send(m.chat.id,'Недостаточно прав: требуется руководитель.');return
+                from .services import scoped,prepare_protocol
+                parts=txt.split()
+                try:
+                    if len(parts)<2: raise ValueError('Missing ID')
+                    if parts[0]=='/protocol':
+                        meeting=scoped(db,Meeting,pid,parts[1])
+                        if meeting.status=='approved': raise ValueError('Already approved')
+                        a=prepare_protocol(db,pid,meeting);db.commit();show_action(db,m.chat.id,a)
+                    elif parts[0]=='/review':
+                        show_action(db,m.chat.id,scoped(db,Action,pid,parts[1]))
+                    else:
+                        a=scoped(db,Action,pid,parts[1])
+                        if len(parts)!=3 or parts[2]!=a.content_hash[:12]: raise ValueError('Content changed')
+                        a=approve(db,pid,a.id,a.content_hash,'telegram_manager');drain(db,pid)
+                        send(m.chat.id,'Статус: '+a.status)
+                except Exception:
+                    db.rollback();send(m.chat.id,'Действие не принято. Проверьте ID, код содержимого, срок и актуальный статус в веб-интерфейсе.')
+                return
             if txt.startswith(('/done ','/accept ','/problem ','/deadline ')):
                 parts=txt.split(' ',2);t=db.scalar(select(Task).where(Task.profile_id==pid,Task.id==parts[1]))
                 if not t or (role!='manager' and t.employee_id!=employee.id): send(m.chat.id,'Поручение недоступно.');return
@@ -156,7 +200,7 @@ def build_telegram_bot(pid):
                 return
             if txt=='/meetings':
                 meetings=db.scalars(select(Meeting).where(Meeting.profile_id==pid,Meeting.status=='draft').limit(5)).all()
-                for meeting in meetings: send(m.chat.id,meeting.title+'\nПоручений: '+str(len(meeting.protocol.get('tasks',[]))),buttons([('Подготовить утверждение','protocol:'+meeting.id)]))
+                for meeting in meetings: send(m.chat.id,meeting.title+'\nПоручений: '+str(len(meeting.protocol.get('tasks',[])))+'\nПросмотр: /protocol '+meeting.id,buttons([('Подготовить утверждение','protocol:'+meeting.id)]))
                 return
             if txt=='/risks':
                 for risk in db.scalars(select(Risk).where(Risk.profile_id==pid,Risk.status!='resolved').limit(4)):
@@ -204,28 +248,7 @@ def build_telegram_bot(pid):
                 elif command=='no':
                     if a.status in ('pending','queued','blocked','failed','expired'): a.status='rejected';db.commit();send(c.message.chat.id,'Действие отклонено.')
                 else:
-                    p=a.payload;lines=[a.reason]
-                    for key,label in [('to','Получатель'),('subject','Тема'),('body','Текст'),('title','Название'),('text','Сообщение'),('due_at','Срок'),('start','Начало'),('end','Окончание')]:
-                        if p.get(key): lines.append(label+': '+str(p[key]))
-                    if p.get('attendees'): lines.append('Приглашения по почте: '+', '.join(p['attendees']))
-                    if p.get('cancelled_attendees'): lines.append('Отмена приглашений по почте: '+', '.join(p['cancelled_attendees']))
-                    if p.get('duplicate_of'): lines.append('Связать источник с существующим поручением; его срок и статус сохраняются.')
-                    if p.get('protocol'):
-                        protocol=p['protocol']
-                        for field,label in [('title','Встреча'),('date','Дата'),('participants','Участники'),('topics','Темы'),('decisions','Решения'),('agreements','Договорённости'),('risks','Риски'),('open_questions','Вопросы')]:
-                            value=protocol.get(field)
-                            if value: lines.append(label+': '+('; '.join(value) if isinstance(value,list) else str(value)))
-                        for t in p['protocol'].get('tasks',[]):
-                            linked=scoped(db,Task,pid,t['duplicate_of']) if t.get('duplicate_of') else None
-                            owner=linked.employee_id if linked else t.get('employee_id')
-                            due=linked.due_at if linked else t.get('due_at')
-                            e=db.get(Employee,owner) if owner else None
-                            lines.append(f'{t["title"]} — {e.name if e else "Уточнить исполнителя"} — {due or "Уточнить срок"}\nОписание: {t.get("description", "")}\nПриоритет: {t.get("priority", "normal")}\nИсточник: {t["evidence"]}')
-                            if linked: lines.append('Добавить источник к существующему поручению; его исполнитель, срок и статус сохраняются.')
-                            elif t.get('create_separate'): lines.append('Создать отдельное поручение по явному решению руководителя.')
-                    preview='\n\n'.join(lines)
-                    if len(preview)>3000: send(c.message.chat.id,'Объёмное действие: просмотрите полный текст и утвердите его в веб-интерфейсе.')
-                    else: send(c.message.chat.id,preview+'\n\nРежим: '+settings().mode,buttons([('Утвердить','ok:'+a.id+':'+a.content_hash[:12]),('Отклонить','no:'+a.id)]))
+                    show_action(db,c.message.chat.id,a)
             except Exception: db.rollback();send(c.message.chat.id,'Действие не принято. Проверьте актуальный статус в веб-интерфейсе.')
             bot.answer_callback_query(c.id)
     return bot

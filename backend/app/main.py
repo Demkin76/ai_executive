@@ -1,4 +1,4 @@
-import json,secrets,time,httpx
+import json,secrets,time,httpx,re
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime,timedelta,timezone
@@ -33,6 +33,16 @@ login_attempts=defaultdict(list)
 async def headers(request,call_next):
     if request.method not in ('GET','HEAD','OPTIONS') and request.url.path.startswith('/api') and request.headers.get('X-Executive-Request')!='1':
         return JSONResponse({'detail':'Отсутствует защита запроса'},403)
+    if settings().public_demo and request.method not in ('GET','HEAD','OPTIONS'):
+        # Allow only local business demonstrations; no service configuration,
+        # uploads, provider calls, account creation or employee invitations.
+        safe = request.url.path in ('/api/login','/api/logout') or re.fullmatch(
+            r'/api/p/[^/]+/(scan|tasks(?:/[^/]+)?|actions/[^/]+/(?:approve|reject)|'
+            r'emails/[^/]+/(?:reply|reject|priority)|meetings/[^/]+/(?:protocol|prepare)|'
+            r'risks/[^/]+/choose|calendar/(?:prepare|[^/]+/prepare-edit)|notifications/[^/]+/read)',
+            request.url.path)
+        if not safe:
+            return JSONResponse({'detail':'Демонстрационный стенд: изменение подключений, загрузка данных и новые вызовы сервисов отключены. Доступны подготовленные материалы и тестовое исполнение решений.'},403)
     response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['X-Frame-Options']='DENY'
@@ -210,6 +220,7 @@ def edit_protocol(mid:str,data:agent.Protocol,p:PROFILE,db:DB):
     for task in data.tasks:
         validate_employee(db,p.id,task.employee_id)
         if not task.evidence.strip() or task.evidence not in meeting.transcript: raise HTTPException(422,'У каждого поручения должна быть точная цитата из транскрипции')
+        task.timestamp=agent.evidence_timestamp(meeting.transcript,task.evidence)
     data.open_questions=[q for q in data.open_questions if not q.startswith('Уточнить исполнителя или срок: ')]
     data.open_questions.extend('Уточнить исполнителя или срок: '+task.title for task in data.tasks if not task.employee_id or not task.due_at)
     from .review import review_duplicates

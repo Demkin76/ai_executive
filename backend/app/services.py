@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from .models import *
 from .security import digest
 from .config import settings
+from .business_clock import business_now,clock_state
 from . import integrations
 from .schemas import TaskInput
 from .policies import external_gate,current_rule_valid
@@ -35,6 +36,8 @@ def snapshot(db,pid):
     result['mode']=settings().mode
     result['external_enabled']=settings().external_actions_enabled
     result['llm_consent']=settings().llm_external_data_consent
+    result['clock']=clock_state()
+    result['public_demo']=settings().public_demo
     return result
 
 def validate_employee(db,pid,eid):
@@ -145,7 +148,7 @@ def task_effects(db,parent,task):
 def next_slot(db,pid,duration=15):
     from zoneinfo import ZoneInfo
     profile=db.get(Profile,pid); zone=ZoneInfo(profile.timezone)
-    current=datetime.now(zone)+timedelta(hours=1)
+    current=business_now().astimezone(zone)+timedelta(hours=1)
     current=current.replace(minute=0,second=0,microsecond=0)
     events=db.scalars(select(CalendarEvent).where(CalendarEvent.profile_id==pid,CalendarEvent.status!='removed')).all()
     for _ in range(24*14):
@@ -277,7 +280,8 @@ def drain(db,pid=None):
         for row in rows: execute(db,row.id)
 
 def scan_risks(db,pid):
-    current=datetime.now(timezone.utc)
+    current=business_now()
+    date_note=f' Моделируемая дата: {current.date().isoformat()}.' if clock_state()['simulated'] else ''
     for task in db.scalars(select(Task).where(Task.profile_id==pid)):
         risk=db.scalar(select(Risk).where(Risk.task_id==task.id))
         if task.status in ('done','cancelled'):
@@ -286,9 +290,9 @@ def scan_risks(db,pid):
         if task.due_at and datetime.fromisoformat(task.due_at)<current:
             task.status='overdue'
             if risk and risk.status=='resolved': risk.status='open'
-            if risk: risk.evidence=f'Срок {task.due_at} прошёл. Выполнение не подтверждено.'
+            if risk: risk.evidence=f'Срок {task.due_at} прошёл. Выполнение не подтверждено.'+date_note
             if not risk:
-                db.add(Risk(profile_id=pid,task_id=task.id,title='Просрочено: '+task.title,evidence=f'Срок {task.due_at} прошёл. Выполнение не подтверждено. Причина неизвестна; требуется статус исполнителя.'))
+                db.add(Risk(profile_id=pid,task_id=task.id,title='Просрочено: '+task.title,evidence=f'Срок {task.due_at} прошёл. Выполнение не подтверждено. Причина неизвестна; требуется статус исполнителя.'+date_note))
                 audit(db,pid,'risk_scan','detected','Просрочено поручение '+task.id)
             notify_local(db,pid,'overdue-'+task.id+'-'+task.due_at,'Просрочено: '+task.title,'Запросите статус или выберите вариант в Штурмане.','risks')
         else:

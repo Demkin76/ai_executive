@@ -150,6 +150,17 @@ def source_evidence(transcript,evidence):
     return evidence
 
 
+def evidence_timestamp(transcript,evidence):
+    """Anchor the beginning of a verified quote, not a later or preceding segment."""
+    if not evidence.strip() or evidence not in transcript: return None
+    leading=re.match(r'\s*\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?:\s|$)',evidence)
+    if leading: return '['+leading[1]+']'
+    if transcript.count(evidence)!=1: return None
+    preceding=transcript[:transcript.index(evidence)]
+    stamps=re.findall(r'(?m)^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?=\s|$)',preceding)
+    return '['+stamps[-1]+']' if stamps else None
+
+
 def protocol(db,pid,title,transcript):
     if len(transcript)>45000 and llm_enabled(db,pid):
         parts=[protocol(db,pid,title,transcript[start:start+45000]) for start in range(0,len(transcript),44000)]
@@ -212,12 +223,7 @@ def protocol(db,pid,title,transcript):
                 dt=datetime.fromisoformat(task.due_at)
                 if dt.date().isoformat() not in task.evidence or dt.tzinfo is None: task.due_at=None
             except ValueError: task.due_at=None
-        task.timestamp=next(iter(re.findall(r'\[[0-9:.]+\]',task.evidence)),None)
-        if not task.timestamp and transcript.count(task.evidence)==1:
-            # Organizer transcripts place timestamps on a separate preceding line.
-            preceding=transcript[:transcript.index(task.evidence)]
-            stamps=re.findall(r'(?m)^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*$',preceding)
-            if stamps:task.timestamp='['+stamps[-1]+']'
+        task.timestamp=evidence_timestamp(transcript,task.evidence)
         if not task.employee_id or not task.due_at: obj.open_questions.append('Уточнить исполнителя или срок: '+task.title)
     from .review import review_duplicates
     return review_duplicates(db,pid,obj.model_dump())

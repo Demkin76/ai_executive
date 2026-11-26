@@ -168,6 +168,36 @@ def test_telegram_deadline_request_waits_for_manager(ctx,monkeypatch):
     assert approve(c,b,a)['status']=='completed'
     assert next(x for x in c.get(b+'/state').json()['tasks'] if x['id']==t['id'])['due_at'].startswith('2035-02-01')
 
+def test_telegram_long_preview_text_approval_and_permissions(ctx,monkeypatch):
+    from app.models import Meeting,Action,Approval
+    from sqlalchemy import select
+    from datetime import timedelta
+    c,b,s,ps=ctx;bot=bot_for(ctx,monkeypatch);mid=s['meetings'][0]['id']
+    with SessionLocal() as db:
+        m=db.get(Meeting,mid);m.protocol={**m.protocol,'topics':['Полная проверяемая тема '+str(i) for i in range(170)]};db.commit()
+    def message(text,who=100): bot.message(NS(chat=NS(id=who,type='private'),from_user=NS(id=who),text=text))
+    message('/protocol '+mid,200)
+    assert 'Недостаточно прав' in bot.sent[-1][1]
+    message('/protocol '+mid)
+    preview=''.join(t for _,t,_ in bot.sent)
+    assert 'Полная проверяемая тема 169' in preview and '/approve ' in preview
+    assert len(bot.sent)>3
+    assert bot.sent[-1][2]['reply_markup'] is not None
+    with SessionLocal() as db:
+        a=db.scalar(select(Action).where(Action.tool=='approve_protocol'));aid=a.id;hash=a.content_hash
+    message('/approve '+aid+' wrong')
+    assert next(m for m in c.get(b+'/state').json()['meetings'] if m['id']==mid)['status']=='draft'
+    message('/approve '+aid+' '+hash[:12],200)
+    assert 'Недостаточно прав' in bot.sent[-1][1]
+    message('/approve '+aid+' '+hash[:12])
+    assert bot.sent[-1][1].startswith('Статус: completed')
+    message('/approve '+aid+' '+hash[:12])
+    with SessionLocal() as db:
+        a=db.get(Action,aid);assert a.attempts==1
+        approval=db.scalar(select(Approval).where(Approval.action_id==aid))
+        assert approval.approved_by=='telegram_manager'
+        assert datetime.fromisoformat(approval.expires_at)<datetime.now(timezone.utc)+timedelta(minutes=31)
+
 def test_speech_requires_consent_without_network(ctx,monkeypatch):
     from app import speech
     c,b,s,ps=ctx
