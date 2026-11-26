@@ -1,0 +1,17 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+SQLAlchemy>=2.0,<3
+alembic>=1.14,<2
+psycopg[binary]>=3.2,<4
+pydantic-settings>=2.7,<3
+httpx>=0.28,<1
+cryptography>=44,<48
+python-multipart>=0.0.20,<1
+pyTelegramBotAPI>=4.26,<5
+caldav>=1.4,<3
+icalendar>=6,<8
+APScheduler>=3.11,<4
+pypdf>=5,<7
+python-docx>=1.1,<2
+beautifulsoup4>=4.12,<5
+pytest>=8,<10

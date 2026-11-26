@@ -1,0 +1,41 @@
+name: Checks
+on: [push, pull_request]
+jobs:
+  local-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: pip install -r backend/requirements.lock
+      - run: PYTHONPATH=backend pytest -q
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - run: python scripts/setup.py
+      - run: PYTHONPATH=backend alembic -c backend/alembic.ini upgrade head
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: |
+          PYTHONPATH=backend uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/executive-api.log 2>&1 &
+          npm --prefix frontend run dev -- --host 127.0.0.1 > /tmp/executive-web.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health && curl -fsS http://127.0.0.1:5173 > /dev/null; then break; fi
+            sleep 1
+          done
+      - run: npx playwright test
+        working-directory: frontend
+  speech-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r backend/requirements.lock -r backend/requirements-stt.txt
+      - run: PYTHONPATH=backend pytest backend/tests/test_speech_runtime.py -q

@@ -1,0 +1,87 @@
+from contextlib import contextmanager
+import httpx
+import pytest
+from sqlalchemy import select
+from app import meetings_attendee as attendee, meetings_live, integrations
+from app.config import settings
+from app.db import SessionLocal
+from app.models import Action, Meeting, MeetingSession
+
+
+def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeypatch):
+    client,base,state,profiles=ctx;pid=profiles[0]['id'];calls=[]
+    monkeypatch.setattr(meetings_live,'config_for',lambda *_:{'provider':'attendee','api_key':'test'})
+    monkeypatch.setattr(settings(),'public_base_url','https://executive.example.com')
+    current={'state':'joined_recording','transcription_state':'in_progress'}
+    def request(cfg,method,path,body=None):
+        calls.append((method,path,body))
+        if path=='/bots' and method=='POST': return {'id':'bot_contract','state':'joining'}
+        if path.endswith('/transcript'): return [{'speaker_name':'Иван','timestamp_ms':12500,'transcription':'Решение: проверить результат'}]
+        return current
+    monkeypatch.setattr(attendee,'request',request)
+    with SessionLocal() as db:
+        session=MeetingSession(profile_id=pid,title='Контракт Attendee',meeting_url='https://zoom.us/j/123');db.add(session);db.flush()
+        action=Action(profile_id=pid,tool='join_meeting',payload={'session_id':session.id,'provider':'attendee','questions':['Статус?']},content_hash='test',idempotency_key='attendee-test')
+        db.add(action);db.flush()
+        assert meetings_live.dispatch(db,action)['status']=='joining'
+        body=calls[0][2]
+        assert body['deduplication_key']==action.id
+        assert body['voice_agent_settings']=={'screenshare_url':'https://executive.example.com/api/avatar'}
+        assert body['transcription_settings']=={'meeting_closed_captions':{}}
+        assert 'ИИ-помощник' in body['bot_chat_message']['message'] and 'Статус?' in body['bot_chat_message']['message']
+        meetings_live.refresh_session(db,pid,session)
+        assert session.status=='joined_recording' and session.meeting_id is None
+        assert not any(c[1].endswith('/transcript') for c in calls)
+        current.update(state='ended',transcription_state='complete')
+        meetings_live.refresh_session(db,pid,session);first=session.meeting_id
+        assert first and '[12.5] Иван' in db.get(Meeting,first).transcript
+        assert db.get(Meeting,first).status=='draft'
+        meetings_live.refresh_session(db,pid,session)
+        assert session.meeting_id==first and len(db.scalars(select(Meeting).where(Meeting.title=='Контракт Attendee')).all())==1
+        action.tool='meeting_message';action.payload={**action.payload,'text':'<b>Уточнить статус</b>'}
+        meetings_live.dispatch(db,action)
+        assert calls[-1][1]=='/bots/bot_contract/send_chat_message'
+        assert '&lt;b&gt;' in calls[-1][2]['message']
+        action.tool='leave_meeting';meetings_live.dispatch(db,action)
+        assert calls[-1][1]=='/bots/bot_contract/leave' and session.status=='leaving'
+
+
+def test_attendee_connection_is_read_only_and_provider_is_bound_to_approval(ctx,monkeypatch):
+    client,base,state,profiles=ctx;pid=profiles[0]['id']
+    assert client.put(base+'/integrations/meetings',json={'config':{'provider':'invalid'}}).status_code==422
+    assert client.put(base+'/integrations/meetings',json={'config':{'provider':'attendee'},'secrets':{'api_key':'attendee-private'}}).status_code==200
+    calls=[]
+    monkeypatch.setattr(attendee,'request',lambda cfg,method,path,body=None:calls.append((method,path)) or {'results':[]})
+    assert client.post(base+'/integrations/meetings/test').json()['ok']
+    assert calls==[('GET','/bots')]
+    assert 'attendee-private' not in client.get(base+'/state').text
+    a=client.post(base+'/live-meetings',json={'title':'Проверка','meeting_url':'https://zoom.us/j/123','consent_to_record':True}).json()
+    assert a['payload']['provider']=='attendee' and 'attendee' in a['reason']
+    assert client.put(base+'/integrations/meetings',json={'config':{'provider':'recall','region':'eu-central-1'}}).status_code==200
+    with SessionLocal() as db:
+        with pytest.raises(integrations.NotConfigured,match='Провайдер изменился'): meetings_live.dispatch(db,db.get(Action,a['id']))
+        db.add(MeetingSession(profile_id=pid,title='Прежняя сессия',meeting_url='https://zoom.us/j/123',bot_id='old-bot'));db.commit()
+    assert client.put(base+'/integrations/meetings',json={'config':{'provider':'attendee'}}).status_code==409
+    other='/api/p/'+profiles[1]['id']
+    assert client.put(other+'/integrations/meetings',json={'config':{'provider':'attendee'}}).status_code==200
+
+
+@pytest.mark.parametrize('status',[401,503])
+def test_attendee_errors_keep_uncertain_writes_from_retrying(monkeypatch,status):
+    @contextmanager
+    def stream(method,url,**kwargs):
+        assert url=='https://app.attendee.dev/api/v1/bots'
+        assert kwargs['headers']['Authorization']=='Token private'
+        yield httpx.Response(status,request=httpx.Request(method,url),json={'error':'failure'})
+    monkeypatch.setattr(attendee.httpx,'stream',stream)
+    with pytest.raises(integrations.NotConfigured):attendee.request({'api_key':'private'},'GET','/bots')
+    with pytest.raises(integrations.DeliveryUnknown if status==503 else integrations.NotConfigured):attendee.request({'api_key':'private'},'POST','/bots',{})
+
+
+def test_attendee_empty_transcript_never_creates_protocol(ctx,monkeypatch):
+    _,_,_,profiles=ctx;pid=profiles[0]['id']
+    monkeypatch.setattr(attendee,'request',lambda cfg,method,path:[] if path.endswith('/transcript') else {'state':'ended','transcription_state':'complete'})
+    with SessionLocal() as db:
+        session=MeetingSession(profile_id=pid,title='Пустой',meeting_url='https://zoom.us/j/123',bot_id='bot_empty');db.add(session);db.flush()
+        with pytest.raises(integrations.NotConfigured,match='пуст'):attendee.refresh(db,pid,session,{'api_key':'test'})
+        assert session.meeting_id is None

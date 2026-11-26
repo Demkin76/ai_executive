@@ -1,0 +1,18 @@
+# Optional local STT: docker compose -f docker-compose.yml -f docker-compose.stt.yml up -d --build
+services:
+  api:
+    build:
+      args:
+        INSTALL_LOCAL_STT: 'true'
+    volumes:
+      - ./data/private/models/whisper:/models/whisper:ro
+    environment:
+      STT_MODEL: /models/whisper
+  worker:
+    build:
+      args:
+        INSTALL_LOCAL_STT: 'true'
+    volumes:
+      - ./data/private/models/whisper:/models/whisper:ro
+    environment:
+      STT_MODEL: /models/whisper
