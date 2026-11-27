@@ -258,8 +258,8 @@ def delete_memory(mid:str,p:PROFILE,db:DB):
     db.delete(scoped(db,Memory,p.id,mid));db.commit();return {'ok':True}
 @app.put('/api/p/{pid}/integrations/{kind}')
 def configure(kind:str,data:IntegrationInput,p:PROFILE,db:DB):
-    if kind not in ('llm','email','telegram','calendar','meetings','speech','avatar'): raise HTTPException(404,'Адаптер не найден')
-    if any(k in data.config for k in ('api_key','password','token')): raise HTTPException(422,'Секреты передавайте в поле secrets')
+    if kind not in ('llm','email','telegram','calendar','meetings','speech','avatar','outlook'): raise HTTPException(404,'Адаптер не найден')
+    if any(k in data.config for k in ('api_key','password','token','access_token','refresh_token','client_secret','device_code','pending')): raise HTTPException(422,'Секреты передавайте в поле secrets')
     if len(json.dumps(data.model_dump()))>20000: raise HTTPException(413,'Настройки слишком велики')
     if kind=='llm' and data.config.get('provider') not in ('ollama','openrouter','compatible'): raise HTTPException(422,'Неизвестный провайдер LLM')
     if kind=='speech' and data.config.get('provider') not in ('local','compatible'): raise HTTPException(422,'Неизвестный провайдер речи')
@@ -273,7 +273,13 @@ def configure(kind:str,data:IntegrationInput,p:PROFILE,db:DB):
     if kind=='llm' and data.config.get('fallback_model'): integrations.validate_endpoint(data.config.get('fallback_base_url','http://localhost:11434/v1'),True)
     for field in ('input_price','output_price','stt_price_minute','tts_price_million'):
         if data.config.get(field) is not None and float(data.config[field])<0: raise HTTPException(422,'Цена не может быть отрицательной')
-    if kind=='calendar': integrations.validate_endpoint(data.config.get('url',''))
+    if kind=='calendar' and data.config.get('provider')!='outlook': integrations.validate_endpoint(data.config.get('url',''))
+    if kind=='outlook':
+        from uuid import UUID
+        try: client_id=str(UUID(data.config.get('client_id','')))
+        except (ValueError,TypeError,AttributeError): raise HTTPException(422,'Укажите Client ID собственного приложения Microsoft')
+        if data.secrets: raise HTTPException(422,'Для Outlook используйте вход Microsoft; токены не вводятся вручную')
+        data.config={'client_id':client_id}
     row=db.scalar(select(Integration).where(Integration.profile_id==p.id,Integration.kind==kind))
     if kind=='meetings':
         if data.config.get('provider') not in ('attendee','recall'): raise HTTPException(422,'Выберите Attendee или Recall.ai')
@@ -284,6 +290,9 @@ def configure(kind:str,data:IntegrationInput,p:PROFILE,db:DB):
         for other in db.scalars(select(Integration).where(Integration.kind=='telegram',Integration.profile_id!=p.id)):
             if decrypt(other.encrypted_secrets).get('token')==data.secrets['token']: raise HTTPException(409,'Этот бот уже используется другим профилем. Создайте отдельного бота.')
     old=decrypt(row.encrypted_secrets) if row.encrypted_secrets else {}
+    if kind=='outlook':
+        if (row.config or {}).get('client_id')!=data.config['client_id']: old={}
+        elif (row.config or {}).get('email'): data.config['email']=row.config['email']
     row.config=data.config;row.encrypted_secrets=encrypt({**old,**{k:v for k,v in data.secrets.items() if v}});row.status='not_checked';db.commit();return {'status':row.status}
 @app.post('/api/p/{pid}/integrations/{kind}/test')
 def check_integration(kind:str,p:PROFILE,db:DB):
@@ -294,10 +303,31 @@ def check_integration(kind:str,p:PROFILE,db:DB):
     except Exception as exc:
         row.status='error';response={'ok':False,'message':str(exc) if isinstance(exc,integrations.NotConfigured) else 'Ошибка подключения: '+type(exc).__name__+'. Проверьте адрес, доступ и учётные данные.'}
     row.checked_at=now();audit(db,p.id,'test_'+kind,row.status,response['message']);db.commit();return response
+@app.post('/api/p/{pid}/outlook/login')
+def outlook_login(p:PROFILE,db:DB):
+    from .outlook import start_login
+    return start_login(db,p.id)
+@app.post('/api/p/{pid}/outlook/poll')
+def outlook_poll(p:PROFILE,db:DB):
+    from .outlook import poll_login
+    return poll_login(db,p.id)
+@app.post('/api/p/{pid}/outlook/use')
+def outlook_use(p:PROFILE,db:DB):
+    from .outlook import credentials
+    cfg=credentials(p.id)
+    for kind in ('email','calendar'):
+        row=db.scalar(select(Integration).where(Integration.profile_id==p.id,Integration.kind==kind))
+        if not row: row=Integration(profile_id=p.id,kind=kind);db.add(row)
+        row.config={'provider':'outlook','email':cfg['email']};row.encrypted_secrets=encrypt({});row.status='connected'
+    db.commit();return {'status':'connected','email':cfg['email']}
 @app.post('/api/p/{pid}/calendar/sync')
 def sync_calendar(p:PROFILE,db:DB):
     try:
-        cal=integrations.calendar_client(integrations.config_for(db,p.id,'calendar'))
+        cfg=integrations.config_for(db,p.id,'calendar')
+        if cfg.get('provider')=='outlook':
+            from .outlook import sync_calendar as graph_sync
+            return graph_sync(db,p.id,cfg)
+        cal=integrations.calendar_client(cfg)
         start=datetime.now(timezone.utc)-timedelta(days=7);end=start+timedelta(days=45)
         results=cal.search(start=start,end=end,event=True,expand=True)
         count=0;seen=set()
@@ -317,7 +347,7 @@ def sync_calendar(p:PROFILE,db:DB):
             if start<=datetime.fromisoformat(old.start)<=end and old.uid not in seen: old.status='removed'
         db.commit();return {'imported':count}
     except integrations.NotConfigured: raise
-    except Exception as exc: raise HTTPException(502,'Ошибка CalDAV: '+type(exc).__name__)
+    except Exception as exc: raise HTTPException(502,'Ошибка календаря: '+type(exc).__name__)
 @app.post('/api/p/{pid}/calendar/prepare')
 def new_event(data:EventInput,p:PROFILE,db:DB):
     data=EventInput.model_validate(data).model_dump()

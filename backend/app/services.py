@@ -265,14 +265,15 @@ def execute(db,aid):
             if action.tool=='send_email' and p.get('email_id'):
                 mail=scoped(db,Email,pid,p['email_id']); mail.status='simulated' if simulated else 'sent'
             if action.tool=='calendar':
+                saved_uid=result.get('uid') or p.get('uid') or 'executive-'+aid
                 existing=db.scalar(select(CalendarEvent).where(CalendarEvent.profile_id==pid,CalendarEvent.id==p.get('event_id'))) if p.get('event_id') else None
                 if existing:
-                    existing.title=p['title']; existing.start=p['start']; existing.end=p['end']; existing.status='simulated' if simulated else 'synced';existing.attendees=p.get('attendees',[])
-                elif not db.scalar(select(CalendarEvent).where(CalendarEvent.uid=='executive-'+aid)):
-                    db.add(CalendarEvent(profile_id=pid,uid='executive-'+aid,title=p['title'],start=p['start'],end=p['end'],task_id=p.get('task_id'),attendees=p.get('attendees',[]),status='simulated' if simulated else 'synced'))
-                for recipient in p.get('attendees',[]):
+                    existing.uid=saved_uid;existing.title=p['title']; existing.start=p['start']; existing.end=p['end']; existing.status='simulated' if simulated else 'synced';existing.attendees=p.get('attendees',[])
+                elif not db.scalar(select(CalendarEvent).where(CalendarEvent.profile_id==pid,CalendarEvent.uid==saved_uid)):
+                    db.add(CalendarEvent(profile_id=pid,uid=saved_uid,title=p['title'],start=p['start'],end=p['end'],task_id=p.get('task_id'),attendees=p.get('attendees',[]),status='simulated' if simulated else 'synced'))
+                for recipient in ([] if result.get('invitations_sent') else p.get('attendees',[])):
                     child_action(db,action,'send_invite',{**p,'to':recipient,'uid':p.get('uid') or 'executive-'+aid},'invite-'+aid+'-'+digest(recipient)[:12])
-                for recipient in p.get('cancelled_attendees',[]):
+                for recipient in ([] if result.get('invitations_sent') else p.get('cancelled_attendees',[])):
                     child_action(db,action,'send_invite',{**p,'to':recipient,'uid':p.get('uid') or 'executive-'+aid,'method':'CANCEL'},'cancel-invite-'+aid+'-'+digest(recipient)[:12])
         from .learning import remember_approved_correction
         remember_approved_correction(db,action)

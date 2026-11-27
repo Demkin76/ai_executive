@@ -41,3 +41,15 @@ test('public demo offers three read-only entry points on mobile',async({page})=>
  }
  await expect(page.getByRole('region',{name:'Знакомство с Executive'})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);expect(writes).toEqual([]);
 });
+
+test('Outlook connects through Microsoft without collecting an account password',async({page})=>{
+ await page.route('**/api/p/*/integrations/outlook',route=>route.fulfill({json:{status:'not_checked'}}));
+ await page.route('**/api/p/*/outlook/login',route=>route.fulfill({json:{user_code:'TEST-CODE',verification_uri:'https://microsoft.com/devicelogin',expires_in:900,interval:5}}));
+ await page.route('**/api/p/*/outlook/poll',route=>route.fulfill({json:{status:'connected',email:'self@outlook.com'}}));
+ let selected=false;await page.route('**/api/p/*/outlook/use',route=>{selected=true;return route.fulfill({json:{status:'connected'}})});
+ await login(page);await nav(page,'Настройки');await page.locator('.integration-card').filter({hasText:'Outlook · Microsoft'}).getByRole('button',{name:'Настроить'}).click();
+ await expect(page.locator('.modal input[type=password]')).toHaveCount(0);
+ await page.getByLabel('Client ID приложения Executive в Microsoft').fill('2ff92d77-2dab-44f0-818d-c99469bd8080');await page.getByRole('button',{name:'Войти через Microsoft'}).click();
+ await expect(page.getByText('TEST-CODE',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Использовать Outlook для почты и календаря'})).toBeDisabled();
+ await page.getByRole('button',{name:'Проверить вход',exact:true}).click();await expect(page.getByRole('status')).toContainText('self@outlook.com');await page.getByRole('button',{name:'Использовать Outlook для почты и календаря'}).click();expect(selected).toBe(true);
+});

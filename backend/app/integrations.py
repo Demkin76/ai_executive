@@ -18,6 +18,9 @@ class DeliveryUnknown(Exception): pass
 def config_for(db,pid,kind):
     row=db.scalar(select(Integration).where(Integration.profile_id==pid,Integration.kind==kind))
     if not row: raise NotConfigured(f'{kind}: подключение не настроено')
+    if kind=='outlook' or (kind in ('email','calendar') and row.config.get('provider')=='outlook'):
+        from .outlook import credentials
+        return credentials(pid)
     return {**row.config,**decrypt(row.encrypted_secrets)}
 def validate_endpoint(url, local=False):
     p=urlparse(url)
@@ -48,6 +51,9 @@ def parse_message(raw):
 
 
 def fetch_mail(cfg):
+    if cfg.get('provider')=='outlook':
+        from . import outlook
+        return outlook.fetch_mail(cfg)
     with imaplib.IMAP4_SSL(cfg['imap_host'],int(cfg.get('imap_port',993)),timeout=30) as conn:
         conn.login(cfg['email'],cfg['password']); conn.select('INBOX',readonly=True)
         typ,data=conn.uid('search',None,'ALL')
@@ -66,6 +72,9 @@ def smtp_connection(cfg):
     conn=smtplib.SMTP(cfg['smtp_host'],port,timeout=30);conn.ehlo();conn.starttls(context=ssl.create_default_context());conn.ehlo();return conn
 
 def send_mail(cfg,payload,op_id):
+    if cfg.get('provider')=='outlook':
+        from . import outlook
+        return outlook.send_mail(cfg,payload,op_id)
     msg=EmailMessage(); msg['From']=cfg['email']; msg['To']=payload['to']; msg['Subject']=payload['subject']
     if payload.get('in_reply_to'): msg['In-Reply-To']=payload['in_reply_to'];msg['References']=payload.get('references') or payload['in_reply_to']
     msg['Message-ID']=f'<executive-{op_id}@{cfg["email"].split("@")[-1]}>'
@@ -99,6 +108,9 @@ def calendar_client(cfg):
     return chosen
 
 def calendar_write(cfg,payload,op_id):
+    if cfg.get('provider')=='outlook':
+        from . import outlook
+        return outlook.calendar_write(cfg,payload,op_id)
     from icalendar import Calendar, Event
     cal=calendar_client(cfg)
     uid=payload.get('uid') or 'executive-'+op_id
@@ -123,6 +135,10 @@ def calendar_write(cfg,payload,op_id):
     return {'uid':uid,'delivery':'saved'}
 
 def test_connection(kind,cfg):
+    if cfg.get('provider')=='outlook':
+        from .outlook import request
+        identity=request(cfg,'GET','/me',params={'$select':'mail,userPrincipalName'})
+        return {'message':'Microsoft Graph: вход подтверждён для '+(identity.get('mail') or identity.get('userPrincipalName',''))+'. Отправки не было.'}
     if kind=='avatar':
         if not cfg.get('api_key'): raise NotConfigured('Укажите API-ключ LiveAvatar')
         response=httpx.get('https://api.liveavatar.com/v1/avatars/public',headers={'X-API-KEY':cfg['api_key']},timeout=20)
@@ -184,6 +200,11 @@ def send_invite(cfg,payload,op_id):
     msg=EmailMessage();msg['From']=cfg['email'];msg['To']=payload['to'];msg['Subject']=('Отмена приглашения: ' if method=='CANCEL' else 'Приглашение: ')+payload['title'];msg['Message-ID']=f'<executive-{op_id}@{cfg["email"].split("@")[-1]}>'
     msg.set_content(('Ваше приглашение отменено.\n' if method=='CANCEL' else '')+f'{payload["title"]}\n{payload["start"]} — {payload["end"]}\n\nПодготовлено ИИ-помощником Executive, утверждено руководителем.')
     msg.add_alternative(cal.to_ical().decode(),subtype='calendar',params={'method':method})
+    if cfg.get('provider')=='outlook':
+        import base64
+        from .outlook import request
+        request(cfg,'POST','/me/sendMail',content=base64.b64encode(msg.as_bytes()),mime=True)
+        return {'delivery':'accepted_by_microsoft','uid':payload['uid'],'message_id':msg['Message-ID']}
     with smtp_connection(cfg) as conn:
         conn.login(cfg['email'],cfg['password'])
         try: conn.send_message(msg)
