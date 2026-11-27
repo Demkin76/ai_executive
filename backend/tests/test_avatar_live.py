@@ -120,3 +120,14 @@ def test_separate_join_capabilities_and_no_reset(sandbox):
         with pytest.raises(NotConfigured):avatar.prepare_player(join)
         other=Action(profile_id=profiles[1]['id'],id=jid)
         assert avatar.player_location(other)[0]!=directory
+
+
+@pytest.mark.parametrize('url', ['wss://webrtc-signaling.heygen.io/v1/test?session=opaque', 'wss://api.liveavatar.com/session'])
+def test_hosted_signaling_address_is_supported(url):
+    avatar.validate_stream_url(url)
+
+
+@pytest.mark.parametrize('url', ['ws://webrtc-signaling.heygen.io', 'wss://webrtc-signaling.heygen.io.evil.test',
+                               'wss://127.0.0.1', 'wss://private@api.liveavatar.com', 'wss://api.liveavatar.com:8080'])
+def test_signaling_host_and_transport_cannot_be_substituted(url):
+    with pytest.raises(DeliveryUnknown): avatar.validate_stream_url(url)

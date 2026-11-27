@@ -103,11 +103,18 @@ def call(cfg, path, body, bearer=None):
         raise DeliveryUnknown('Ответ LiveAvatar не подтверждён; повтор запрещён') from exc
 
 
+def validate_stream_url(url):
+    uri = urlparse(url)
+    # Hosted LITE API returns this HeyGen signaling host, outside liveavatar.com.
+    host = uri.hostname or ''
+    if (uri.scheme != 'wss' or uri.username or uri.password or uri.port not in (None,443)
+            or not (host.endswith('.liveavatar.com') or host == 'webrtc-signaling.heygen.io')):
+        raise DeliveryUnknown('Неожиданный адрес речевого канала LiveAvatar')
+
+
 def speak_stream(stream, pcm, event_id):
     from websockets.sync.client import connect
-    uri = urlparse(stream['ws_url'])
-    if uri.scheme != 'wss' or not (uri.hostname or '').endswith('.liveavatar.com'):
-        raise DeliveryUnknown('Неожиданный адрес речевого канала LiveAvatar')
+    validate_stream_url(stream['ws_url'])
     deadline = time.monotonic() + 50
     submitted = False
     with connect(stream['ws_url'], open_timeout=10, close_timeout=2, max_size=1024*1024) as ws:
@@ -158,19 +165,22 @@ def dispatch(db, action):
     except FileExistsError as exc:
         raise DeliveryUnknown('Эта sandbox-сессия уже запускалась. Повторная речь запрещена.') from exc
     avatar_id = None
+    phase = 'token'
     try:
         token = call(cfg, '/v1/sessions/token', {'mode': 'LITE', 'is_sandbox': True, 'avatar_id': AVATAR})
         avatar_id = token.get('session_id')
+        phase = 'start'
         stream = call(cfg, '/v1/sessions/start', None, token['session_token'])
         avatar_id = stream.get('session_id', avatar_id)
         if not avatar_id or stream.get('max_session_duration') != 60:
             raise DeliveryUnknown('Провайдер не подтвердил sandbox на 60 секунд')
+        phase = 'speech'
         write_session(directory, {'livekit_url': stream['livekit_url'], 'livekit_client_token': stream['livekit_client_token'],
                                   'expires_at': int(time.time()*1000) + 60000})
         speak_stream(stream, pcm, action.id)
     except Exception as exc:
         # Once token creation was attempted, uncertainty never becomes a retryable error.
-        raise DeliveryUnknown('Запуск или речь аватара не подтверждены. Проверьте Zoom и кабинет LiveAvatar; повтор запрещён.') from exc
+        raise DeliveryUnknown(f'LiveAvatar: этап {phase}, {type(exc).__name__}. Запуск или речь не подтверждены. Проверьте Zoom и кабинет LiveAvatar; повтор запрещён.') from exc
     finally:
         write_session(directory, {'status': 'ended'})
         if avatar_id:
