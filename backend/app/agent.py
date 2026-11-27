@@ -156,12 +156,17 @@ def source_evidence(transcript,evidence):
 def evidence_timestamp(transcript,evidence):
     """Anchor the beginning of a verified quote, not a later or preceding segment."""
     if not evidence.strip() or evidence not in transcript: return None
-    leading=re.match(r'\s*\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?:\s|$)',evidence)
-    if leading: return '['+leading[1]+']'
+    pattern=r'(?:\[?(?P<clock>\d{1,2}:\d{2}(?::\d{2})?)\]?|\[(?P<seconds>\d{1,9}(?:\.\d{1,6})?)\])(?=\s|$)'
+    def label(match):
+        if match['clock']: return '['+match['clock']+']'
+        total=int(float(match['seconds']))
+        return f'[{total//3600:02d}:{total//60%60:02d}:{total%60:02d}]'
+    leading=re.match(r'\s*'+pattern,evidence)
+    if leading: return label(leading)
     if transcript.count(evidence)!=1: return None
     preceding=transcript[:transcript.index(evidence)]
-    stamps=re.findall(r'(?m)^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?=\s|$)',preceding)
-    return '['+stamps[-1]+']' if stamps else None
+    stamps=list(re.finditer(r'(?m)^'+pattern,preceding))
+    return label(stamps[-1]) if stamps else None
 
 
 def protocol(db,pid,title,transcript):
