@@ -1,12 +1,18 @@
 import {Room,RoomEvent,Track} from 'livekit-client';
+import {remoteAudio} from './playback.js';
 const status=document.getElementById('status'),video=document.getElementById('avatar');
 const room=new Room({adaptiveStream:true,dynacast:true});
+const audio=remoteAudio(room,document.getElementById('enable-audio'),document.getElementById('audio-status'));
 let connected=false,stopped=false,timer;
-const stop=async(message)=>{stopped=true;clearTimeout(timer);status.textContent=message;await room.disconnect();video.srcObject=null};
+const stop=async(message)=>{stopped=true;clearTimeout(timer);status.textContent=message;audio.close();video.pause();video.srcObject=null;await room.disconnect()};
 room.on(RoomEvent.TrackSubscribed,(track)=>{
+ if(stopped)return;
  if(track.kind===Track.Kind.Video){track.attach(video);video.play().catch(()=>{});status.textContent='Живой видеопоток LiveAvatar подключён';}
+ if(track.kind===Track.Kind.Audio)audio.attach(track);
  // Only subscribe; never publish microphone or camera tracks from this page.
 });
+room.on(RoomEvent.TrackUnsubscribed,(track)=>audio.detach(track));
+room.on(RoomEvent.AudioPlaybackStatusChanged,()=>audio.changed());
 room.on(RoomEvent.Disconnected,()=>{if(connected&&!stopped)stop('Sandbox-сессия завершена. Повторный запуск требует нового подтверждения.')});
 const deadline=Date.now()+10*60*1000;
 async function poll(){
@@ -23,11 +29,12 @@ async function poll(){
     if(uri.protocol!=='wss:'||!uri.hostname.endsWith('.livekit.cloud'))throw new Error('Unexpected stream host');
     connected=true;status.textContent='Подключаем живой поток…';
     timer=setTimeout(()=>stop('Лимит sandbox-сессии исчерпан.'),Math.min(65000,data.expires_at-Date.now()));
-    await room.connect(data.livekit_url,data.livekit_client_token,{autoSubscribe:true});return;
+    await room.connect(data.livekit_url,data.livekit_client_token,{autoSubscribe:true});
+    if(stopped)await room.disconnect();return;
    }
   }
  }catch(error){if(connected)return stop('Не удалось воспроизвести поток. Успешное участие не подтверждено.');}
  timer=setTimeout(poll,1000);
 }
 poll();
-window.addEventListener('pagehide',()=>{stopped=true;room.disconnect()});
+window.addEventListener('pagehide',()=>{stopped=true;clearTimeout(timer);audio.close();room.disconnect()});
