@@ -53,3 +53,12 @@ test('Outlook connects through Microsoft without collecting an account password'
  await expect(page.getByText('TEST-CODE',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Использовать Outlook для почты и календаря'})).toBeDisabled();
  await page.getByRole('button',{name:'Проверить вход',exact:true}).click();await expect(page.getByRole('status')).toContainText('self@outlook.com');await page.getByRole('button',{name:'Использовать Outlook для почты и календаря'}).click();expect(selected).toBe(true);
 });
+
+test('Outlook stub needs no Microsoft login and exposes saved test letters',async({page})=>{
+ let selected=false;let microsoft=false;
+ await page.route('**/api/p/*/outlook/stub',route=>{selected=true;return route.fulfill({json:{status:'simulated'}})});
+ page.on('request',r=>{if(r.url().includes('/outlook/login'))microsoft=true});
+ await page.route('**/api/p/*/state',async route=>{const response=await route.fetch();const state=await response.json();await route.fulfill({response,json:{...state,actions:[...state.actions,{id:'stub-letter',reason:'Утверждённая тестовая рассылка',attempts:1,duration_ms:1,tool:'send_email',status:'simulated',payload:{mail_delivery:'outlook_stub',to:'self@example.invalid',subject:'Проверка протокола',body:'Полный тестовый протокол'},updated_at:'2026-11-28T12:00:00Z'}]}})});
+ await login(page);await nav(page,'Настройки');await page.locator('.integration-card').filter({hasText:'Outlook · Microsoft'}).getByRole('button',{name:'Настроить'}).click();await page.getByRole('button',{name:'Использовать заглушку Outlook',exact:true}).click();expect(selected).toBe(true);expect(microsoft).toBe(false);
+ await nav(page,'Почта');await page.getByRole('button',{name:'Открыть тестовое письмо'}).click();await expect(page.locator('.modal')).toContainText('Реальной отправки не будет');await expect(page.locator('.modal')).toContainText('Полный тестовый протокол');await expect(page.locator('.modal').getByRole('button',{name:'Подтвердить исполнение'})).toHaveCount(0);
+});

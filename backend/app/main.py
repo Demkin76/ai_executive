@@ -302,10 +302,18 @@ def check_integration(kind:str,p:PROFILE,db:DB):
     row=db.scalar(select(Integration).where(Integration.profile_id==p.id,Integration.kind==kind))
     if not row: raise HTTPException(400,'Сначала сохраните настройки')
     try:
-        result=integrations.test_connection(kind,integrations.config_for(db,p.id,kind));row.status='connected';response={'ok':True,**result}
+        result=integrations.test_connection(kind,integrations.config_for(db,p.id,kind));row.status='simulated' if result.get('delivery')=='simulated' else 'connected';response={'ok':True,**result}
     except Exception as exc:
         row.status='error';response={'ok':False,'message':str(exc) if isinstance(exc,integrations.NotConfigured) else 'Ошибка подключения: '+type(exc).__name__+'. Проверьте адрес, доступ и учётные данные.'}
     row.checked_at=now();audit(db,p.id,'test_'+kind,row.status,response['message']);db.commit();return response
+@app.post('/api/p/{pid}/outlook/stub')
+def outlook_stub(p:PROFILE,db:DB):
+    row=db.scalar(select(Integration).where(Integration.profile_id==p.id,Integration.kind=='email'))
+    if not row: row=Integration(profile_id=p.id,kind='email');db.add(row)
+    row.config={'provider':'outlook_stub'};row.encrypted_secrets=encrypt({});row.status='simulated';row.checked_at=now()
+    audit(db,p.id,'outlook_stub','simulated','Включена локальная заглушка исходящей почты. Входящие и Microsoft не подключены.')
+    db.commit();return {'status':'simulated'}
+
 @app.post('/api/p/{pid}/outlook/login')
 def outlook_login(p:PROFILE,db:DB):
     from .outlook import start_login

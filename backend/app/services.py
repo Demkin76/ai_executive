@@ -80,6 +80,8 @@ def create_task(db,pid,data):
 TOOLS={'approve_protocol','send_email','create_task','notify','calendar','risk_response','join_meeting','meeting_message','leave_meeting','avatar_speak','send_invite','change_deadline'}
 def prepare_action(db,pid,tool,payload,reason,key=None):
     if tool not in TOOLS: raise HTTPException(400,'Инструмент не разрешён')
+    if tool=='send_email' and 'mail_delivery' not in payload:
+        payload={**payload,'mail_delivery':integrations.mail_delivery(db,pid)}
     if tool=='create_task':
         payload=TaskInput.model_validate(payload).model_dump(); validate_employee(db,pid,payload.get('employee_id'))
         if payload.get('duplicate_of'): scoped(db,Task,pid,payload['duplicate_of'])
@@ -181,7 +183,7 @@ def prepare_protocol(db,pid,meeting):
     correction=protocol_correction(db,pid,meeting)
     if correction: payload['manager_correction']=correction
     if recipients:
-        payload['distribution']={'recipients':recipients,'subject':'Протокол: '+meeting.title,'body':protocol_text(db,pid,validated)}
+        payload['distribution']={'recipients':recipients,'subject':'Протокол: '+meeting.title,'body':protocol_text(db,pid,validated),'mail_delivery':integrations.mail_delivery(db,pid)}
     return prepare_action(db,pid,'approve_protocol',payload,'Утвердить протокол, создать поручения, уведомления исполнителям и события по срокам'+('; разослать полный протокол указанным получателям' if recipients else ''))
 
 def prepare_risk(db,pid,risk,choice):
@@ -223,7 +225,7 @@ def execute(db,aid):
             deliveries=[]
             if distribution:
                 for recipient in distribution['recipients']:
-                    child=child_action(db,action,'send_email',{'meeting_id':meeting.id,'to':recipient,'subject':distribution['subject'],'body':distribution['body']},'protocol-mail-'+aid+'-'+digest(recipient)[:12])
+                    child=child_action(db,action,'send_email',{'meeting_id':meeting.id,'to':recipient,'subject':distribution['subject'],'body':distribution['body'],'mail_delivery':distribution.get('mail_delivery','external')},'protocol-mail-'+aid+'-'+digest(recipient)[:12])
                     deliveries.append(child.id)
             result={'task_ids':ids,'distribution_action_ids':deliveries}
         elif action.tool=='create_task':
@@ -255,9 +257,14 @@ def execute(db,aid):
             result=dispatch(db,action)
         else:
             # Demo sink is explicit and leaves verifiable local artifacts, never claims delivery.
-            if settings().mode=='DEMO' and not settings().external_actions_enabled:
+            if action.tool=='send_email' and p.get('mail_delivery')=='outlook_stub':
+                simulated=True
+                result={'delivery':'simulated','provider':'outlook_stub','message':'Заглушка Outlook: письмо сохранено только в Executive. Во внешний сервис ничего не отправлено.','to':p['to'],'subject':p['subject'],'body':p['body']}
+            elif settings().mode=='DEMO' and not settings().external_actions_enabled:
                 simulated=True; result={'delivery':'simulated','message':'Тестовый адаптер. Во внешний сервис ничего не отправлено.'}
             else:
+                if action.tool=='send_email' and integrations.mail_delivery(db,pid)=='outlook_stub':
+                    raise integrations.NotConfigured('Режим почты изменился. Подготовьте новое подтверждение с заглушкой Outlook.')
                 external_gate(p,action.tool)
                 dispatched=True
                 if action.tool=='send_email': result=integrations.send_mail(integrations.config_for(db,pid,'email'),p,aid)

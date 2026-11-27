@@ -15,6 +15,10 @@ from .config import settings
 class NotConfigured(Exception): pass
 class DeliveryUnknown(Exception): pass
 
+def mail_delivery(db,pid):
+    row=db.scalar(select(Integration).where(Integration.profile_id==pid,Integration.kind=='email'))
+    return 'outlook_stub' if row and row.config.get('provider')=='outlook_stub' else 'external'
+
 def config_for(db,pid,kind):
     row=db.scalar(select(Integration).where(Integration.profile_id==pid,Integration.kind==kind))
     if not row: raise NotConfigured(f'{kind}: подключение не настроено')
@@ -51,6 +55,7 @@ def parse_message(raw):
 
 
 def fetch_mail(cfg):
+    if cfg.get("provider")=="outlook_stub": raise NotConfigured("Заглушка Outlook не читает входящие; используйте импорт материалов")
     if cfg.get('provider')=='outlook':
         from . import outlook
         return outlook.fetch_mail(cfg)
@@ -72,6 +77,7 @@ def smtp_connection(cfg):
     conn=smtplib.SMTP(cfg['smtp_host'],port,timeout=30);conn.ehlo();conn.starttls(context=ssl.create_default_context());conn.ehlo();return conn
 
 def send_mail(cfg,payload,op_id):
+    if cfg.get("provider")=="outlook_stub": raise NotConfigured("Заглушка не отправляет почту")
     if cfg.get('provider')=='outlook':
         from . import outlook
         return outlook.send_mail(cfg,payload,op_id)
@@ -136,6 +142,8 @@ def calendar_write(cfg,payload,op_id):
     return {'uid':uid,'delivery':'saved'}
 
 def test_connection(kind,cfg):
+    if kind=='email' and cfg.get('provider')=='outlook_stub':
+        return {'delivery':'simulated','message':'Заглушка Outlook готова. Письма сохраняются в Executive; Microsoft не подключён.'}
     if cfg.get('provider')=='outlook':
         from .outlook import request
         identity=request(cfg,'GET','/me',params={'$select':'mail,userPrincipalName'})

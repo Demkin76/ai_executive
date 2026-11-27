@@ -124,6 +124,8 @@ def build_telegram_bot(pid):
     def show_action(db,chat_id,a):
         from .services import scoped
         p=a.payload;lines=[a.reason]
+        if p.get('mail_delivery')=='outlook_stub' or p.get('distribution',{}).get('mail_delivery')=='outlook_stub':
+            lines.append('ЗАГЛУШКА OUTLOOK: тестовое письмо останется в Executive. Реальной отправки не будет.')
         for key,label in [('to','Получатель'),('subject','Тема'),('body','Текст'),('title','Название'),('text','Сообщение'),('due_at','Срок'),('start','Начало'),('end','Окончание')]:
             if p.get(key): lines.append(label+': '+str(p[key]))
         if p.get('distribution'):
