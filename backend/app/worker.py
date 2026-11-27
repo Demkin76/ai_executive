@@ -44,6 +44,8 @@ def tick():
                 a.status='unknown';a.result={'error':'Исполнитель был прерван. Проверьте внешний сервис перед повтором.'}
         for p in db.scalars(select(Profile)):
             scan_risks(db,p.id)
+            from .protocol_delivery import queue_protocol_reviews
+            queue_protocol_reviews(db,p)
             for t in db.scalars(select(Task).where(Task.profile_id==p.id,Task.status.in_(['at_risk','overdue']))):
                 employee=db.get(Employee,t.employee_id) if t.employee_id else None
                 if employee:
@@ -123,6 +125,10 @@ def build_telegram_bot(pid):
         p=a.payload;lines=[a.reason]
         for key,label in [('to','Получатель'),('subject','Тема'),('body','Текст'),('title','Название'),('text','Сообщение'),('due_at','Срок'),('start','Начало'),('end','Окончание')]:
             if p.get(key): lines.append(label+': '+str(p[key]))
+        if p.get('distribution'):
+            lines.append('Рассылка утверждённого протокола: '+', '.join(p['distribution']['recipients']))
+            lines.append('Тема письма: '+p['distribution']['subject'])
+            lines.append('Полный текст рассылки:\n'+p['distribution']['body'])
         if p.get('attendees'): lines.append('Приглашения по почте: '+', '.join(p['attendees']))
         if p.get('cancelled_attendees'): lines.append('Отмена приглашений по почте: '+', '.join(p['cancelled_attendees']))
         if p.get('duplicate_of'): lines.append('Связать источник с существующим поручением; его срок и статус сохраняются.')

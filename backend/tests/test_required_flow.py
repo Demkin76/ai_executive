@@ -35,3 +35,40 @@ def test_long_telegram_delivery_no_retry_on_partial_failure(monkeypatch):
     with pytest.raises(integrations.DeliveryUnknown):
         integrations.telegram_send({'token':'test'},{'chat_id':'manager','text':'x'*5000})
     assert len(sent)==2 and len(sent[0])<4096
+
+def test_protocol_review_opt_in_scoped_once_and_no_auto_approval(ctx):
+    from app.protocol_delivery import queue_protocol_reviews
+    from app.models import Integration,Meeting
+    c,b,state,profiles=ctx
+    with SessionLocal() as db:
+        p=db.get(Profile,profiles[0]['id'])
+        db.add(Integration(profile_id=p.id,kind='telegram',config={'manager_id':'123'},encrypted_secrets=''))
+        db.flush();queue_protocol_reviews(db,p)
+        assert not db.scalars(select(Action).where(Action.tool=='notify')).all()
+        p.preferences={**p.preferences,'protocol_notifications':True}
+        queue_protocol_reviews(db,p);db.flush()
+        notices=db.scalars(select(Action).where(Action.tool=='notify')).all()
+        assert notices and all(a.payload['chat_id']=='123' and a.status=='queued' for a in notices)
+        count=len(notices);notices[0].status='unknown';db.flush()
+        queue_protocol_reviews(db,p);db.flush()
+        assert len(db.scalars(select(Action).where(Action.tool=='notify')).all())==count
+        assert all(m.status=='draft' for m in db.scalars(select(Meeting).where(Meeting.profile_id==p.id)))
+        assert not db.scalars(select(Action).where(Action.profile_id==profiles[1]['id'])).all()
+
+def test_distribution_is_bound_to_approval_not_later_preferences(ctx):
+    from app.models import Meeting
+    from app.services import prepare_protocol,approve,drain
+    c,b,state,profiles=ctx
+    with SessionLocal() as db:
+        p=db.get(Profile,profiles[0]['id']);p.preferences={**p.preferences,'protocol_recipients':['test@outlook.com']}
+        m=db.scalar(select(Meeting).where(Meeting.profile_id==p.id))
+        a=prepare_protocol(db,p.id,m);db.commit()
+        assert a.payload['distribution']['recipients']==['test@outlook.com']
+        original=a.payload['distribution']['body']
+        p.preferences={**p.preferences,'protocol_recipients':['changed@outlook.com']};db.commit()
+        approve(db,p.id,a.id,a.content_hash,'manager');drain(db,p.id)
+        sent=[x for x in db.scalars(select(Action).where(Action.tool=='send_email')) if x.payload.get('meeting_id')==m.id]
+        assert len(sent)==1 and sent[0].payload['to']=='test@outlook.com'
+        assert sent[0].payload['body']==original and sent[0].status=='simulated'
+        approve(db,p.id,a.id,a.content_hash,'manager');drain(db,p.id)
+        assert len(db.scalars(select(Action).where(Action.tool=='send_email')).all())==1

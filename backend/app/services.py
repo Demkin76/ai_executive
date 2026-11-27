@@ -171,7 +171,13 @@ def prepare_protocol(db,pid,meeting):
         if task['duplicate_candidates'] and not task.get('duplicate_of') and not task.get('create_separate'):
             raise HTTPException(409,'Есть похожие поручения. Выберите связь с существующим или создание отдельного поручения.')
     meeting.protocol=validated
-    return prepare_action(db,pid,'approve_protocol',{'meeting_id':meeting.id,'protocol':validated},'Утвердить протокол, создать поручения, уведомления исполнителям и события по срокам')
+    from .protocol_delivery import protocol_text
+    from .schemas import EventInput
+    recipients=EventInput.valid_emails(db.get(Profile,pid).preferences.get('protocol_recipients',[]))
+    payload={'meeting_id':meeting.id,'protocol':validated}
+    if recipients:
+        payload['distribution']={'recipients':recipients,'subject':'Протокол: '+meeting.title,'body':protocol_text(db,pid,validated)}
+    return prepare_action(db,pid,'approve_protocol',payload,'Утвердить протокол, создать поручения, уведомления исполнителям и события по срокам'+('; разослать полный протокол указанным получателям' if recipients else ''))
 
 def prepare_risk(db,pid,risk,choice):
     task=scoped(db,Task,pid,risk.task_id)
@@ -208,7 +214,13 @@ def execute(db,aid):
             meeting.status='approved'
             notice=db.scalar(select(Notification).where(Notification.key==pid+':protocol-'+meeting.id))
             if notice: notice.read=True;notice.body='Протокол утверждён. Поручения обработаны.'
-            result={'task_ids':ids}
+            distribution=p.get('distribution')
+            deliveries=[]
+            if distribution:
+                for recipient in distribution['recipients']:
+                    child=child_action(db,action,'send_email',{'meeting_id':meeting.id,'to':recipient,'subject':distribution['subject'],'body':distribution['body']},'protocol-mail-'+aid+'-'+digest(recipient)[:12])
+                    deliveries.append(child.id)
+            result={'task_ids':ids,'distribution_action_ids':deliveries}
         elif action.tool=='create_task':
             task,new=create_task(db,pid,p)
             if new: task_effects(db,action,task)
@@ -247,7 +259,7 @@ def execute(db,aid):
                     result=integrations.telegram_send(integrations.config_for(db,pid,'telegram'),p)
                 elif action.tool=='send_invite': result=integrations.send_invite(integrations.config_for(db,pid,'email'),p,aid)
                 elif action.tool=='calendar': result=integrations.calendar_write(integrations.config_for(db,pid,'calendar'),p,aid)
-            if action.tool=='send_email':
+            if action.tool=='send_email' and p.get('email_id'):
                 mail=scoped(db,Email,pid,p['email_id']); mail.status='simulated' if simulated else 'sent'
             if action.tool=='calendar':
                 existing=db.scalar(select(CalendarEvent).where(CalendarEvent.profile_id==pid,CalendarEvent.id==p.get('event_id'))) if p.get('event_id') else None

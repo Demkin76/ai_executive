@@ -18,8 +18,11 @@ class ProfileInput(Strict):
         for key in ('brief_hour','work_start','work_end'):
             if key in v and (not isinstance(v[key],int) or not 0<=v[key]<=(24 if key=='work_end' else 23)): raise ValueError('Час должен быть в диапазоне 0–24')
         if v.get('work_end',18)<=v.get('work_start',9): raise ValueError('Конец дня должен быть позже начала')
-        for key in ('morning_brief','auto_reminders','mail_sync','risk_notifications'):
+        for key in ('morning_brief','auto_reminders','mail_sync','risk_notifications','protocol_notifications'):
             if key in v and not isinstance(v[key],bool): raise ValueError('Ожидается логический флаг')
+        if 'protocol_recipients' in v:
+            if not isinstance(v['protocol_recipients'],list) or len(v['protocol_recipients'])>30: raise ValueError('Не более 30 адресов рассылки')
+            v['protocol_recipients']=EventInput.valid_emails(v['protocol_recipients'])
         return v
     @field_validator('timezone')
     @classmethod
