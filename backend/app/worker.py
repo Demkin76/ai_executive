@@ -59,7 +59,7 @@ def tick():
                     for risk in db.scalars(select(Risk).where(Risk.profile_id==p.id,Risk.status=='open')):
                         a=prepare_action(db,p.id,'notify',{'chat_id':str(integration.config.get('manager_id','')),'text':risk.title+'\n'+risk.evidence+'\n/risks — варианты решения'},'Уведомление руководителю о риске','risk-alert-'+risk.id+'-'+local.date().isoformat())
                         authorize_notification_rule(db,p,a,'risk_notifications')
-            if p.preferences.get('morning_brief') and local.weekday()<5 and local.hour==hour:
+            if p.preferences.get('morning_brief') and (local.weekday()<5 or p.preferences.get('brief_weekends',False)) and local.hour==hour and local.minute>=int(p.preferences.get('brief_minute',0)):
                 integration=db.scalar(select(Integration).where(Integration.profile_id==p.id,Integration.kind=='telegram'))
                 if integration:
                     a=prepare_action(db,p.id,'notify',{'chat_id':str(integration.config.get('manager_id','')),'text':brief(db,p,local.weekday()==0)},'Сводка по включённому расписанию','brief-'+p.id+'-'+local.date().isoformat())
