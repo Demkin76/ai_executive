@@ -134,6 +134,7 @@ def build_telegram_bot(pid):
         if p.get('duplicate_of'): lines.append('Связать источник с существующим поручением; его срок и статус сохраняются.')
         if p.get('protocol'):
             protocol=p['protocol']
+            if protocol.get('timing_note'): lines.append('Таймкоды: '+protocol['timing_note'])
             for field,label in [('title','Встреча'),('date','Дата'),('participants','Участники'),('topics','Темы'),('decisions','Решения'),('agreements','Договорённости'),('risks','Риски'),('open_questions','Вопросы')]:
                 value=protocol.get(field)
                 if value: lines.append(label+': '+('; '.join(value) if isinstance(value,list) else str(value)))
@@ -142,7 +143,7 @@ def build_telegram_bot(pid):
                 owner=linked.employee_id if linked else t.get('employee_id')
                 due=linked.due_at if linked else t.get('due_at')
                 e=db.get(Employee,owner) if owner else None
-                lines.append(f'{t["title"]} — {e.name if e else "Уточнить исполнителя"} — {due or "Уточнить срок"}\nОписание: {t.get("description", "")}\nПриоритет: {t.get("priority", "normal")}\nИсточник: {t["evidence"]}')
+                lines.append(f'{t["title"]} — {e.name if e else "Уточнить исполнителя"} — {due or "Уточнить срок"}\nОписание: {t.get("description", "")}\nПриоритет: {t.get("priority", "normal")}\nИсточник {t.get("timestamp") or ""}: {t["evidence"]}')
                 if linked: lines.append('Добавить источник к существующему поручению; его исполнитель, срок и статус сохраняются.')
                 elif t.get('create_separate'): lines.append('Создать отдельное поручение по явному решению руководителя.')
         preview='\n\n'.join(lines)

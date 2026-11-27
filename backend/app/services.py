@@ -163,6 +163,8 @@ def next_slot(db,pid,duration=15):
 def prepare_protocol(db,pid,meeting):
     from .agent import Protocol
     validated=Protocol.model_validate(meeting.protocol).model_dump()
+    if meeting.protocol.get('timing_note'):
+        validated['timing_note']=meeting.protocol['timing_note']
     from .review import review_duplicates
     validated=review_duplicates(db,pid,validated)
     for task in validated['tasks']:
