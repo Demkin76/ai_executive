@@ -15,13 +15,27 @@ logger=logging.getLogger('executive.worker')
 
 def brief(db,profile,week=False):
     state=snapshot(db,profile.id);current=datetime.now(timezone.utc)
-    pending=sum(a['status']=='pending' for a in state['actions']);overdue=sum(t['status']=='overdue' for t in state['tasks'])
+    pending=[a for a in state['actions'] if a['status']=='pending' and a['tool']!='notify']
+    overdue=sum(t['status']=='overdue' for t in state['tasks'])
     local=current.astimezone(ZoneInfo(profile.timezone));start=local.replace(hour=0,minute=0,second=0,microsecond=0)
     if week: start-=timedelta(days=start.weekday())
     horizon=start+timedelta(days=7 if week else 1)
-    pending+=sum(m['status']=='review' and m['category']=='decision' for m in state['emails'])
+    represented={a['payload'].get('email_id') for a in pending if a['tool']=='send_email'}
+    decisions=[m for m in state['emails'] if m['status']=='review' and m['category']=='decision' and m['id'] not in represented]
     events=sorted([e for e in state['events'] if e['status']!='removed' and start<=datetime.fromisoformat(e['start'])<horizon],key=lambda e:e['start'])
-    return f'{profile.name}, сводка Executive.\nПисем классифицировано: {sum(m["status"]!="new" for m in state["emails"])}.\nВопросов в очереди: {pending}. Просроченных поручений: {overdue}.\n'+ ('План недели:\n' if week else 'Ближайшие встречи:\n')+'\n'.join(e['title']+' · '+datetime.fromisoformat(e['start']).astimezone(ZoneInfo(profile.timezone)).strftime('%d.%m %H:%M') for e in events)
+    lines=[f'{profile.name}, сводка Executive.',f'Режим: {settings().mode}. Часовой пояс: {profile.timezone}.',
+           f'Вопросов в очереди: {len(pending)+len(decisions)}. Просроченных поручений: {overdue}.',
+           'План недели:' if week else 'План дня:']
+    lines.extend(e['title']+' · '+datetime.fromisoformat(e['start']).astimezone(ZoneInfo(profile.timezone)).strftime('%d.%m %H:%M') for e in events)
+    if not events: lines.append('Встреч в календаре нет.')
+    lines.append('Решения, которые ждут руководителя:')
+    for mail in decisions:
+        lines.append(f'• {mail["subject"]}\n{mail["summary"] or mail["explanation"]}\nПроверить: /email {mail["id"]}')
+    for action in pending:
+        title=action['payload'].get('title') or action['payload'].get('subject') or action['tool']
+        lines.append(f'• {title}\n{action["reason"]}\nПроверить: /review {action["id"]}')
+    if not pending and not decisions: lines.append('Нет ожидающих решений.')
+    return '\n\n'.join(lines)
 
 def tick():
     with SessionLocal() as db:
@@ -192,6 +206,13 @@ def build_telegram_bot(pid):
                 profile=db.get(Profile,pid)
                 try: a=reply_email(parts[1],Reply(draft=parts[2]),profile,db);send(m.chat.id,'Черновик подготовлен.',buttons([('Проверить ответ','view:'+a['id'])]))
                 except Exception: send(m.chat.id,'Не удалось подготовить ответ. Проверьте письмо в веб-интерфейсе.')
+                return
+            if txt.startswith('/email '):
+                from .services import scoped
+                try:
+                    mail=scoped(db,Email,pid,txt.split(' ',1)[1].strip())
+                    send(m.chat.id,f'{mail.subject}\nОт: {mail.sender}\n{mail.summary}\n{mail.explanation}\n\nЧерновик: {mail.draft}\n\nИзменить: /reply {mail.id} текст',buttons([('Подготовить отправку','mail:'+mail.id)]))
+                except Exception: send(m.chat.id,'Письмо недоступно.')
                 return
             if txt=='/mail':
                 mails=db.scalars(select(Email).where(Email.profile_id==pid,Email.status=='review').limit(4)).all()

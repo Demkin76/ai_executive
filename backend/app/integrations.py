@@ -81,8 +81,11 @@ def telegram_send(cfg,payload):
     import telebot
     bot=telebot.TeleBot(cfg['token'],threaded=False)
     try:
-        result=bot.send_message(payload['chat_id'],payload['text']+'\n\n🤖 ИИ-помощник Executive')
-        return {'message_id':result.message_id}
+        text=payload['text'];ids=[]
+        for offset in range(0,max(1,len(text)),1900):
+            result=bot.send_message(payload['chat_id'],text[offset:offset+1900]+'\n\n🤖 ИИ-помощник Executive')
+            ids.append(result.message_id)
+        return {'message_id':ids[-1],'message_ids':ids}
     except Exception as exc: raise DeliveryUnknown('Telegram: требуется проверка доставки') from exc
 
 def calendar_client(cfg):
