@@ -2,6 +2,7 @@
 import html
 import json
 import time
+from urllib.parse import urlparse
 import httpx
 from .config import settings
 from .integrations import NotConfigured, DeliveryUnknown
@@ -41,6 +42,10 @@ def dispatch(db,action,session,cfg):
               'bot_chat_message':{'to':'everyone','message':html.escape(message)},
               'transcription_settings':{'meeting_closed_captions':{}},
               'voice_agent_settings':{'screenshare_url':base+'/api/avatar'}}
+        # Attendee's native Zoom SDK rejects voice agents and closed captions.
+        host=urlparse(session.meeting_url).hostname or ''
+        if host=='zoom.us' or host.endswith('.zoom.us'):
+            body['zoom_settings']={'sdk':'web'}
         result=request(cfg,'POST','/bots',body)
         if not isinstance(result,dict) or not isinstance(result.get('id'),str) or not result['id'].startswith('bot_'):
             raise DeliveryUnknown('Attendee не вернул идентификатор бота; проверьте кабинет перед повтором')

@@ -8,7 +8,12 @@ from app.db import SessionLocal
 from app.models import Action, Meeting, MeetingSession
 
 
-def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeypatch):
+@pytest.mark.parametrize('meeting_url,zoom',[
+    ('https://zoom.us/j/123',True),
+    ('https://us05web.zoom.us/j/123',True),
+    ('https://meet.google.com/abc-defg-hij',False),
+])
+def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeypatch,meeting_url,zoom):
     client,base,state,profiles=ctx;pid=profiles[0]['id'];calls=[]
     monkeypatch.setattr(meetings_live,'config_for',lambda *_:{'provider':'attendee','api_key':'test'})
     monkeypatch.setattr(settings(),'public_base_url','https://executive.example.com')
@@ -20,7 +25,7 @@ def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeyp
         return current
     monkeypatch.setattr(attendee,'request',request)
     with SessionLocal() as db:
-        session=MeetingSession(profile_id=pid,title='Контракт Attendee',meeting_url='https://zoom.us/j/123');db.add(session);db.flush()
+        session=MeetingSession(profile_id=pid,title='Контракт Attendee',meeting_url=meeting_url);db.add(session);db.flush()
         action=Action(profile_id=pid,tool='join_meeting',payload={'session_id':session.id,'provider':'attendee','questions':['Статус?']},content_hash='test',idempotency_key='attendee-test')
         db.add(action);db.flush()
         assert meetings_live.dispatch(db,action)['status']=='joining'
@@ -28,6 +33,7 @@ def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeyp
         assert body['deduplication_key']==action.id
         assert body['voice_agent_settings']=={'screenshare_url':'https://executive.example.com/api/avatar'}
         assert body['transcription_settings']=={'meeting_closed_captions':{}}
+        assert body.get('zoom_settings')==({'sdk':'web'} if zoom else None)
         assert 'ИИ-помощник' in body['bot_chat_message']['message'] and 'Статус?' in body['bot_chat_message']['message']
         meetings_live.refresh_session(db,pid,session)
         assert session.status=='joined_recording' and session.meeting_id is None
