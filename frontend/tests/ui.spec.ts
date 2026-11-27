@@ -17,3 +17,9 @@ test('calendar day and month use the profile timezone across midnight',async({br
  await page.route('**/api/p/*/state',async route=>{const response=await route.fetch();await route.fulfill({response,json:{...await response.json(),events:[{id:'boundary',title:'Переход месяца',start:'2026-12-31T22:30:00Z',end:'2026-12-31T23:00:00Z',status:'local'}]}})});
  await login(page);await nav(page,'Календарь');await expect(page.locator('.date-tile b')).toHaveText('1');await expect(page.locator('.date-tile span')).toContainText('янв');await expect(page.locator('.calendar-row')).toContainText('01:30');await context.close();
 });
+test('empty agenda respects demo date and excludes removed events',async({page})=>{
+ await page.route('**/api/profiles',async route=>{const response=await route.fetch();await route.fulfill({response,json:(await response.json()).map((p:any)=>({...p,timezone:'Europe/Moscow'}))})});
+ await page.route('**/api/p/*/state',async route=>{const response=await route.fetch();await route.fulfill({response,json:{...await response.json(),clock:{now:'2026-12-19T12:00:00+03:00',simulated:true},events:[{id:'removed',title:'Удалённая встреча',start:'2026-12-19T13:00:00+03:00',end:'2026-12-19T14:00:00+03:00',status:'removed'},{id:'next',title:'Следующая встреча',start:'2026-12-21T09:00:00+03:00',end:'2026-12-21T10:00:00+03:00',status:'local'}]}})});
+ await login(page);await expect(page.locator('.agenda .today')).toContainText('19 декабря');await expect(page.getByText('На этот день встреч нет')).toBeVisible();await expect(page.locator('.next-event')).toContainText('Следующая встреча');await expect(page.locator('.agenda')).not.toContainText('Удалённая встреча');
+ await page.getByRole('button',{name:'Открыть календарь',exact:true}).click();await expect(page.getByRole('heading',{level:1})).toHaveText('Календарь.');
+});
