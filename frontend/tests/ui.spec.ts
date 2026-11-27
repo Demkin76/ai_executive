@@ -23,3 +23,8 @@ test('empty agenda respects demo date and excludes removed events',async({page})
  await login(page);await expect(page.locator('.agenda .today')).toContainText('19 декабря');await expect(page.getByText('На этот день встреч нет')).toBeVisible();await expect(page.locator('.next-event')).toContainText('Следующая встреча');await expect(page.locator('.agenda')).not.toContainText('Удалённая встреча');
  await page.getByRole('button',{name:'Открыть календарь',exact:true}).click();await expect(page.getByRole('heading',{level:1})).toHaveText('Календарь.');
 });
+test('search explains zero results and resets both query and status',async({page})=>{
+ await login(page);await nav(page,'Задачи');await page.getByLabel('Фильтр',{exact:true}).selectOption('cancelled');await page.getByLabel('Поиск',{exact:true}).fill('неттакогопоручения123');await expect(page.getByText('Ничего не найдено.',{exact:false})).toBeVisible();await expect(page.locator('.results-summary')).toContainText('Показано: 0');
+ await page.getByRole('button',{name:'Сбросить фильтры'}).click();await expect(page.getByLabel('Поиск',{exact:true})).toHaveValue('');await expect(page.getByLabel('Фильтр',{exact:true})).toHaveValue('all');await expect(page.locator('tbody tr').first()).toBeVisible();
+ await nav(page,'Встречи');await page.getByLabel('Поиск встреч').fill('неттакойвстречи123');await expect(page.getByText('Ничего не найдено.',{exact:false})).toBeVisible();await page.getByRole('button',{name:'Очистить поиск'}).click();await expect(page.getByLabel('Поиск встреч')).toBeFocused();await expect(page.getByRole('button',{name:'Открыть протокол'}).first()).toBeVisible();
+});
