@@ -9,7 +9,7 @@ from .config import settings
 def external_gate(payload,tool):
     cfg=settings()
     if not cfg.external_actions_enabled: raise NotConfigured('Внешние действия отключены на сервере; операция сохранена')
-    if tool in ('join_meeting','meeting_message','leave_meeting'):
+    if tool in ('join_meeting','meeting_message','leave_meeting','avatar_speak'):
         if not cfg.meeting_external_data_consent: raise NotConfigured('Не разрешена передача данных видеовстреч внешнему провайдеру')
         if not cfg.paid_meetings_enabled: raise NotConfigured('Платные вызовы видеопровайдера не разрешены на сервере')
         if cfg.mode!='LIVE': raise NotConfigured('Живое подключение доступно только в LIVE; имитация подключения запрещена')

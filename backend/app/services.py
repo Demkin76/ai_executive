@@ -77,7 +77,7 @@ def create_task(db,pid,data):
     audit(db,pid,'create_task','completed',task.title)
     return task,True
 
-TOOLS={'approve_protocol','send_email','create_task','notify','calendar','risk_response','join_meeting','meeting_message','leave_meeting','send_invite','change_deadline'}
+TOOLS={'approve_protocol','send_email','create_task','notify','calendar','risk_response','join_meeting','meeting_message','leave_meeting','avatar_speak','send_invite','change_deadline'}
 def prepare_action(db,pid,tool,payload,reason,key=None):
     if tool not in TOOLS: raise HTTPException(400,'Инструмент не разрешён')
     if tool=='create_task':
@@ -243,6 +243,11 @@ def execute(db,aid):
             if p['choice']=='meeting': child_action(db,action,'calendar',{'title':'Статус: '+p['title'],'start':p['start'],'end':p['end'],'task_id':p['task_id'],'attendees':p.get('attendees',[])},'risk-cal-'+action.id)
             if p['choice']!='observe': child_action(db,action,'notify',{'employee_id':p.get('employee_id'),'chat_id':p.get('chat_id'),'text':p['text']},'risk-notify-'+action.id)
             result={'risk_id':risk.id,'choice':p['choice']}
+        elif action.tool=='avatar_speak':
+            external_gate(p,action.tool)
+            from .avatar_live import dispatch
+            dispatched=True
+            result=dispatch(db,action)
         elif action.tool in ('join_meeting','meeting_message','leave_meeting'):
             external_gate(p,action.tool)
             from .meetings_live import dispatch

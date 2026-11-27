@@ -429,10 +429,29 @@ def live_meeting(data:LiveMeetingInput,p:PROFILE,db:DB):
     from .meetings_live import valid_meeting_url
     valid_meeting_url(data.meeting_url)
     if not data.consent_to_record: raise HTTPException(422,'Нужно согласие организатора на запись и обработку встречи')
+    if data.live_avatar:
+        from .avatar_live import configured
+        from urllib.parse import urlparse
+        host=urlparse(data.meeting_url).hostname or ''
+        if provider_for(db,p.id)!='attendee' or not (host=='zoom.us' or host.endswith('.zoom.us')):
+            raise HTTPException(422,'Живой sandbox-аватар в этом сценарии поддерживается только в Zoom через Attendee')
+        external_gate({},'avatar_speak');configured()
     session=MeetingSession(profile_id=p.id,title=data.title,meeting_url=data.meeting_url);db.add(session);db.flush()
     questions=[q['question'] for q in meeting_preparation(db,p.id,session.title)['questions']][:5]
     provider=provider_for(db,p.id)
-    a=prepare_action(db,p.id,'join_meeting',{'session_id':session.id,'title':session.title,'meeting_url':session.meeting_url,'consent_to_record':True,'questions':questions,'provider':provider},f'Подключить ИИ-участника, записывать и транскрибировать встречу через {provider}. Возможна тарификация провайдера.');db.commit();return serialize(a)
+    a=prepare_action(db,p.id,'join_meeting',{'session_id':session.id,'title':session.title,'meeting_url':session.meeting_url,'consent_to_record':True,'questions':questions,'provider':provider,'live_avatar':data.live_avatar},f'Подключить ИИ-участника, записывать и транскрибировать встречу через {provider}. Возможна тарификация провайдера.');db.commit();return serialize(a)
+@app.post('/api/p/{pid}/live-meetings/{sid}/avatar')
+def speak_live(sid:str,data:AvatarSpeechInput,p:PROFILE,db:DB):
+    from .avatar_live import find_join,synthesize,AVATAR
+    session=scoped(db,MeetingSession,p.id,sid)
+    external_gate({},'avatar_speak')
+    join=find_join(db,p.id,sid)
+    if any(a.payload.get('session_id')==sid for a in db.scalars(select(Action).where(Action.profile_id==p.id,Action.tool=='avatar_speak',Action.status.in_(['running','queued','unknown','completed'])))):
+        raise HTTPException(409,'Реплика этой sandbox-сессии уже исполнялась. Проверьте её результат.')
+    text='Я ИИ-помощник Executive. '+data.text.strip()
+    if len(text)>500: raise HTTPException(422,'Реплика вместе с представлением должна быть не длиннее 500 символов')
+    sha,seconds=synthesize(p.id,text)
+    a=prepare_action(db,p.id,'avatar_speak',{'session_id':sid,'join_id':join.id,'bot_id':session.bot_id,'title':session.title,'text':text,'audio_sha256':sha,'seconds':seconds,'sandbox':True,'avatar_id':AVATAR},'Произнести утверждённую реплику в Zoom. LiveAvatar Wayne, только бесплатный sandbox до 60 секунд; локальный синтетический голос. После реплики аватар отключится, бот продолжит записывать встречу.');db.commit();return serialize(a)
 @app.post('/api/p/{pid}/live-meetings/{sid}/refresh')
 def refresh_live(sid:str,p:PROFILE,db:DB):
     from .meetings_live import refresh_session

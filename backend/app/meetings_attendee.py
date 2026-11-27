@@ -48,6 +48,9 @@ def dispatch(db,action,session,cfg):
         if host=='zoom.us' or host.endswith('.zoom.us'):
             body['zoom_settings']={'sdk':'web'}
             body['voice_agent_settings']={'url':base+'/api/avatar'}
+        if p.get('live_avatar'):
+            from .avatar_live import prepare_player
+            body['voice_agent_settings']={'url':prepare_player(action)}
         result=request(cfg,'POST','/bots',body)
         if not isinstance(result,dict) or not isinstance(result.get('id'),str) or not result['id'].startswith('bot_'):
             raise DeliveryUnknown('Attendee не вернул идентификатор бота; проверьте кабинет перед повтором')

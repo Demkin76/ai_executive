@@ -98,6 +98,9 @@ class LiveMeetingInput(Strict):
     title:str=Field(min_length=1,max_length=300)
     meeting_url:str=Field(max_length=2000)
     consent_to_record:bool
+    live_avatar:bool=False
+class AvatarSpeechInput(Strict):
+    text:str=Field(min_length=1,max_length=500)
 class MeetingMessage(Strict):
     text:str=Field(min_length=1,max_length=3000)
 

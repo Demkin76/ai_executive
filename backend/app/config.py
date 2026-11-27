@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     meeting_external_data_consent: bool = False
     paid_meetings_enabled: bool = False
     public_base_url: str = ""
+    avatar_player_root: str = ''
+    avatar_player_assets: str = ''
+    avatar_player_base_url: str = ''
+    avatar_piper_model: str = ''
+    avatar_audio_root: str = 'data/private/avatar-audio'
     stt_model: str = ''
     speech_external_data_consent: bool = False
     session_hours: int = 12
