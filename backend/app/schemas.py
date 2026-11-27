@@ -18,7 +18,7 @@ class ProfileInput(Strict):
         for key in ('brief_hour','work_start','work_end'):
             if key in v and (not isinstance(v[key],int) or not 0<=v[key]<=(24 if key=='work_end' else 23)): raise ValueError('Час должен быть в диапазоне 0–24')
         if v.get('work_end',18)<=v.get('work_start',9): raise ValueError('Конец дня должен быть позже начала')
-        for key in ('morning_brief','auto_reminders','mail_sync','risk_notifications','protocol_notifications'):
+        for key in ('morning_brief','auto_reminders','mail_sync','risk_notifications','protocol_notifications','learn_corrections'):
             if key in v and not isinstance(v[key],bool): raise ValueError('Ожидается логический флаг')
         if 'protocol_recipients' in v:
             if not isinstance(v['protocol_recipients'],list) or len(v['protocol_recipients'])>30: raise ValueError('Не более 30 адресов рассылки')
@@ -61,7 +61,7 @@ class MeetingInput(Strict):
     transcript:str=Field(min_length=1,max_length=200000)
 class MemoryInput(Strict):
     text:str=Field(min_length=1,max_length=2000)
-    kind:Literal['preference','mail_rule','delegation','knowledge']='preference'
+    kind:Literal['preference','mail_rule','delegation','knowledge','correction']='preference'
     source:str=Field(default='Руководитель',max_length=250)
     enabled:bool=True
 class MailInput(Strict):

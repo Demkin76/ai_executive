@@ -72,3 +72,34 @@ def test_distribution_is_bound_to_approval_not_later_preferences(ctx):
         assert sent[0].payload['body']==original and sent[0].status=='simulated'
         approve(db,p.id,a.id,a.content_hash,'manager');drain(db,p.id)
         assert len(db.scalars(select(Action).where(Action.tool=='send_email')).all())==1
+
+def test_only_approved_corrections_enter_future_model_context(ctx):
+    from app.agent import memory_text
+    from app.models import Memory
+    c,b,state,profiles=ctx;mail=state['emails'][0];pid=profiles[0]['id']
+    a=c.post(b+'/emails/'+mail['id']+'/reply',json={'draft':'Коротко: сначала факты, затем следующий шаг.'}).json()
+    with SessionLocal() as db:
+        assert not db.scalars(select(Memory).where(Memory.kind=='correction')).all()
+    c.post(b+'/actions/'+a['id']+'/approve',json={'content_hash':a['content_hash']})
+    with SessionLocal() as db:
+        memories=db.scalars(select(Memory).where(Memory.kind=='correction')).all()
+        assert len(memories)==1 and 'Коротко: сначала факты' in memories[0].text
+        assert any('Коротко: сначала факты' in x for x in memory_text(db,pid))
+        assert not any('Коротко: сначала факты' in x for x in memory_text(db,profiles[1]['id']))
+        memories[0].enabled=False;db.commit()
+        assert not any('Коротко: сначала факты' in x for x in memory_text(db,pid))
+
+def test_rejected_edit_is_not_learned(ctx):
+    from app.models import Memory
+    c,b,state,profiles=ctx
+    a=c.post(b+'/emails/'+state['emails'][0]['id']+'/reply',json={'draft':'Не запоминать без утверждения'}).json()
+    c.post(b+'/actions/'+a['id']+'/reject')
+    with SessionLocal() as db: assert not db.scalars(select(Memory).where(Memory.kind=='correction')).all()
+
+
+def test_correction_remembers_edit_at_end_of_long_document():
+    from app.learning import correction_example
+    prefix='Неизменённый текст. '*200
+    correction=correction_example('protocol',prefix+'Обещаем завтра.',prefix+'Срок требует подтверждения.')
+    assert 'Обещаем завтра.' in correction['before']
+    assert 'Срок требует подтверждения.' in correction['after']

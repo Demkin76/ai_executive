@@ -52,7 +52,10 @@ SYSTEM='''Ты Executive, единое ядро с режимами Голос, 
 def memory_text(db,pid):
     profile=db.get(Profile,pid)
     preferences=['Стиль общения: '+str(profile.preferences.get('communication_style','деловой')), 'Приоритеты: '+str(profile.preferences.get('priorities','не заданы'))] if profile else []
-    return preferences+[m.text for m in db.scalars(select(Memory).where(Memory.profile_id==pid,Memory.enabled==True)).all()]
+    rows=db.scalars(select(Memory).where(Memory.profile_id==pid,Memory.enabled==True).order_by(Memory.created_at.desc())).all()
+    explicit=[m.text for m in rows if m.kind not in ('correction','correction_pending')]
+    examples=[m.text for m in rows if m.kind=='correction'][:8]
+    return preferences+explicit+examples
 def llm_enabled(db,pid):
     return db.scalar(select(Integration.id).where(Integration.profile_id==pid,Integration.kind=='llm')) is not None
 

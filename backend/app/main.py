@@ -176,11 +176,13 @@ def analyze_email(eid:str,p:PROFILE,db:DB):
 def reply_email(eid:str,data:Reply,p:PROFILE,db:DB):
     mail=scoped(db,Email,p.id,eid)
     if mail.status in ('sent','simulated'): raise HTTPException(409,'Ответ уже обработан')
+    from .learning import correction_example
+    correction=correction_example('email',mail.draft,data.draft)
     mail.draft=data.draft
     # Supersede pending proposals so obsolete drafts cannot be approved from another tab.
     for previous in db.scalars(select(Action).where(Action.profile_id==p.id,Action.tool=='send_email',Action.status.in_(['pending','queued','blocked','failed','expired']))):
         if previous.payload.get('email_id')==eid: previous.status='rejected'
-    action=prepare_action(db,p.id,'send_email',{'email_id':eid,'to':mail.sender,'subject':'Re: '+mail.subject,'body':data.draft,'in_reply_to':mail.message_id,'references':mail.thread_id or mail.message_id},'Отправить ответ. Финансовые и кадровые темы всегда требуют подтверждения.',key='reply-'+eid+'-'+secrets.token_hex(6));db.commit();return serialize(action)
+    action=prepare_action(db,p.id,'send_email',{'email_id':eid,'to':mail.sender,'subject':'Re: '+mail.subject,'body':data.draft,'manager_correction':correction,'in_reply_to':mail.message_id,'references':mail.thread_id or mail.message_id},'Отправить ответ. Финансовые и кадровые темы всегда требуют подтверждения.',key='reply-'+eid+'-'+secrets.token_hex(6));db.commit();return serialize(action)
 @app.post('/api/p/{pid}/emails/{eid}/reject')
 def reject_email(eid:str,p:PROFILE,db:DB):
     mail=scoped(db,Email,p.id,eid);mail.status='rejected'
@@ -224,6 +226,8 @@ def edit_protocol(mid:str,data:agent.Protocol,p:PROFILE,db:DB):
     data.open_questions=[q for q in data.open_questions if not q.startswith('Уточнить исполнителя или срок: ')]
     data.open_questions.extend('Уточнить исполнителя или срок: '+task.title for task in data.tasks if not task.employee_id or not task.due_at)
     from .review import review_duplicates
+    from .learning import stage_protocol_correction
+    stage_protocol_correction(db,p.id,meeting,meeting.protocol)
     meeting.protocol=review_duplicates(db,p.id,data.model_dump())
     meeting.title=data.title
     for a in db.scalars(select(Action).where(Action.profile_id==p.id,Action.tool=='approve_protocol',Action.status.in_(['pending','queued','blocked','failed']))):

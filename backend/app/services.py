@@ -175,6 +175,9 @@ def prepare_protocol(db,pid,meeting):
     from .schemas import EventInput
     recipients=EventInput.valid_emails(db.get(Profile,pid).preferences.get('protocol_recipients',[]))
     payload={'meeting_id':meeting.id,'protocol':validated}
+    from .learning import protocol_correction
+    correction=protocol_correction(db,pid,meeting)
+    if correction: payload['manager_correction']=correction
     if recipients:
         payload['distribution']={'recipients':recipients,'subject':'Протокол: '+meeting.title,'body':protocol_text(db,pid,validated)}
     return prepare_action(db,pid,'approve_protocol',payload,'Утвердить протокол, создать поручения, уведомления исполнителям и события по срокам'+('; разослать полный протокол указанным получателям' if recipients else ''))
@@ -271,6 +274,8 @@ def execute(db,aid):
                     child_action(db,action,'send_invite',{**p,'to':recipient,'uid':p.get('uid') or 'executive-'+aid},'invite-'+aid+'-'+digest(recipient)[:12])
                 for recipient in p.get('cancelled_attendees',[]):
                     child_action(db,action,'send_invite',{**p,'to':recipient,'uid':p.get('uid') or 'executive-'+aid,'method':'CANCEL'},'cancel-invite-'+aid+'-'+digest(recipient)[:12])
+        from .learning import remember_approved_correction
+        remember_approved_correction(db,action)
         action.status='simulated' if simulated else 'completed'; action.result=result;action.duration_ms=int((time.monotonic()-started)*1000);action.updated_at=now()
         audit(db,pid,action.tool,action.status,json.dumps(result,ensure_ascii=False),aid)
         db.commit()
