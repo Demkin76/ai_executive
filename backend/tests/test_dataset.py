@@ -31,6 +31,16 @@ def test_import_is_atomic_idempotent_and_keeps_answers_out_of_context(client,tmp
         assert profile.preferences['approval_senders']==['chief@example.com']
         assert db.scalar(select(func.count()).select_from(Email).where(Email.profile_id==profile.id))==1
         pid=profile.id
+        target=Profile(owner_id=owner,name='Existing LIVE',timezone='Europe/Belgrade',preferences={'protocol_notifications':True,'approval_senders':['extra@example.com']});db.add(target);db.flush()
+        imported,_=import_dataset(db,owner,tmp_path,profile_id=target.id);db.commit()
+        assert imported.id==target.id and imported.name=='Existing LIVE'
+        assert imported.preferences['protocol_notifications'] and imported.timezone=='Europe/Belgrade'
+        assert set(imported.preferences['approval_senders'])=={'chief@example.com','extra@example.com'}
+        again,report=import_dataset(db,owner,tmp_path,profile_id=target.id)
+        assert report['already_imported']
+        assert db.scalar(select(func.count()).select_from(Email).where(Email.profile_id==target.id))==1
+        with pytest.raises(ValueError,match='не принадлежит'):
+            import_dataset(db,'different-owner',tmp_path,profile_id=target.id)
     response=client.patch('/api/p/'+pid+'/profile',json={'name':'Новое имя','preferences':{'communication_style':'Кратко'}})
     assert response.status_code==200
     assert response.json()['preferences']['approval_senders']==['chief@example.com']

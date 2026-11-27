@@ -14,11 +14,18 @@ from .models import CalendarEvent
 def sha(raw): return hashlib.sha256(raw).hexdigest()
 
 
-def import_dataset(db, owner_id, directory, meetings=None, zone='Europe/Moscow'):
+def import_dataset(db, owner_id, directory, meetings=None, zone='Europe/Moscow', profile_id=None):
     directory=Path(directory)
     files={name:(directory/name).read_bytes() for name in ('org_structure.csv','inbox.csv','tasks.csv','calendar.ics','leader_profile.md')}
     source_key=sha(b''.join(name.encode()+files[name] for name in sorted(files)))
-    for existing in db.scalars(select(Profile).where(Profile.owner_id==owner_id)):
+    target=None
+    if profile_id:
+        target=db.scalar(select(Profile).where(Profile.id==profile_id,Profile.owner_id==owner_id))
+        if not target: raise ValueError('Профиль не принадлежит указанному владельцу')
+        previous=target.preferences.get('dataset_sha256')
+        if previous==source_key: return target, {'already_imported':True,'profile_id':target.id}
+        if previous: raise ValueError('В профиле уже есть другой набор организатора')
+    for existing in ([] if target else db.scalars(select(Profile).where(Profile.owner_id==owner_id))):
         if existing.preferences.get('dataset_sha256')==source_key:
             return existing, {'already_imported':True,'profile_id':existing.id}
     def rows(name): return list(csv.DictReader(files[name].decode('utf-8-sig').splitlines(keepends=True)))
@@ -36,7 +43,10 @@ def import_dataset(db, owner_id, directory, meetings=None, zone='Europe/Moscow')
                  'communication_style':'Кратко, по делу, с конкретным следующим шагом и сроком.',
                  'approval_senders':[address_by_name[p['name']] for p in org if p['role_for_leader']=='руководитель руководителя'],
                  'morning_brief':False,'auto_reminders':False,'mail_sync':False}
-    profile=Profile(owner_id=owner_id,name=leader['name']+' · материалы задачи',role=leader['position'],department='Данные организатора',timezone=zone,preferences=preferences)
+    if target:
+        # Preserve live opt-ins and identity; import source dates in their original timezone.
+        target.preferences={**preferences,**target.preferences,'dataset_sha256':source_key,'dataset_label':preferences['dataset_label'],'approval_senders':list(dict.fromkeys(preferences['approval_senders']+target.preferences.get('approval_senders',[])))}
+    profile=target or Profile(owner_id=owner_id,name=leader['name']+' · материалы задачи',role=leader['position'],department='Данные организатора',timezone=zone,preferences=preferences)
     db.add(profile);db.flush();pid=profile.id
     employees={}
     for row in org:
