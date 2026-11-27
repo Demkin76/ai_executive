@@ -33,3 +33,11 @@ test('mobile navigation closes with Escape, restores focus and isolates the back
  await page.keyboard.press('Shift+Tab');await expect(navigation.locator('.user-button')).toBeFocused();await page.keyboard.press('Escape');await expect(navigation).toHaveCount(0);await expect(menu).toBeFocused();await expect(page.locator('.main')).not.toHaveAttribute('inert');
  await menu.click();await nav(page,'Календарь');await expect(menu).toHaveAttribute('aria-expanded','false');await menu.click();await expect(page.locator('nav').getByRole('button',{name:'Календарь',exact:true})).toHaveAttribute('aria-current','page');await page.getByRole('button',{name:'Закрыть меню',exact:true}).click();expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+test('public demo offers three read-only entry points on mobile',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.route('**/api/p/*/state',async route=>{const response=await route.fetch();await route.fulfill({response,json:{...await response.json(),public_demo:true,clock:{now:'2026-12-19T12:00:00+03:00',simulated:true}}})});await login(page);
+ const writes:string[]=[];page.on('request',request=>{if(request.method()==='POST')writes.push(request.url())});
+ for(const [button,heading] of [['Шаг 1: открыть почту','Почта.'],['Шаг 2: открыть протоколы','Встречи.'],['Шаг 3: открыть Штурман','Штурман.']]){
+  await page.getByRole('button',{name:button,exact:true}).click();await expect(page.getByRole('heading',{level:1})).toHaveText(heading);await page.getByRole('button',{name:'Меню',exact:true}).click();await nav(page,'Обзор');
+ }
+ await expect(page.getByRole('region',{name:'Знакомство с Executive'})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);expect(writes).toEqual([]);
+});
