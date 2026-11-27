@@ -10,6 +10,7 @@ def protocol_text(db,pid,protocol):
         value=protocol.get(field)
         if value: lines.append(label+': '+('; '.join(value) if isinstance(value,list) else str(value)))
     lines.append('Поручения:')
+    if protocol.get('timing_note'): lines.append('Таймкоды: '+protocol['timing_note'])
     for i,task in enumerate(protocol.get('tasks',[]),1):
         employee=db.scalar(select(Employee).where(Employee.profile_id==pid,Employee.id==task.get('employee_id'))) if task.get('employee_id') else None
         lines.append(f'{i}. {task["title"]}\nИсполнитель: {employee.name if employee else "требует уточнения"}\nСрок: {task.get("due_at") or "требует уточнения"}\n{task.get("description", "")}\nИсточник {task.get("timestamp") or ""}: {task.get("evidence", "")}')

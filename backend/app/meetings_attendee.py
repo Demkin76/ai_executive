@@ -2,6 +2,7 @@
 import html
 import json
 import time
+import math
 from urllib.parse import urlparse
 import httpx
 from .config import settings
@@ -46,6 +47,7 @@ def dispatch(db,action,session,cfg):
         host=urlparse(session.meeting_url).hostname or ''
         if host=='zoom.us' or host.endswith('.zoom.us'):
             body['zoom_settings']={'sdk':'web'}
+            body['voice_agent_settings']={'url':base+'/api/avatar'}
         result=request(cfg,'POST','/bots',body)
         if not isinstance(result,dict) or not isinstance(result.get('id'),str) or not result['id'].startswith('bot_'):
             raise DeliveryUnknown('Attendee не вернул идентификатор бота; проверьте кабинет перед повтором')
@@ -60,6 +62,32 @@ def dispatch(db,action,session,cfg):
     request(cfg,'POST',f'/bots/{session.bot_id}/leave')
     session.status='leaving';return {'status':'leaving'}
 
+def transcript_text(entries):
+    """Both legacy text and the hosted Zoom caption envelope are supported."""
+    if not isinstance(entries,list): raise NotConfigured('Неожиданный формат транскрипта Attendee')
+    rows=[]
+    for entry in entries:
+        if not isinstance(entry,dict): raise NotConfigured('Неожиданный фрагмент транскрипта Attendee')
+        text=entry.get('transcription')
+        if isinstance(text,dict): text=text.get('transcript')
+        if not isinstance(text,str): raise NotConfigured('Транскрипт Attendee содержит неподдерживаемый текст')
+        if not text.strip(): continue
+        stamp=entry.get('timestamp_ms')
+        if isinstance(stamp,bool) or not isinstance(stamp,(int,float)) or not math.isfinite(stamp) or stamp<0:
+            raise NotConfigured('Транскрипт Attendee содержит некорректную временную метку')
+        speaker=entry.get('speaker_name') or 'Участник не определён'
+        if not isinstance(speaker,str): raise NotConfigured('Некорректное имя участника Attendee')
+        rows.append((stamp,speaker.replace('\n',' ').replace('\r',' '),text))
+    if not rows: raise NotConfigured('Транскрипт Attendee пуст; протокол не создан')
+    absolute=[stamp>=1_000_000_000_000 for stamp,_,_ in rows]
+    if any(absolute) and not all(absolute): raise NotConfigured('Attendee смешал абсолютные и относительные временные метки')
+    rows.sort(key=lambda row:row[0])
+    origin=rows[0][0] if all(absolute) else 0
+    note='Таймкоды отсчитываются от первой распознанной реплики, а не от начала видеозаписи.' if all(absolute) else ''
+    lines=[f'[{(stamp-origin)/1000:.1f}] {speaker}: {text}' for stamp,speaker,text in rows]
+    return '\n'.join(([note] if note else [])+lines),note
+
+
 def refresh(db,pid,session,cfg):
     result=request(cfg,'GET',f'/bots/{session.bot_id}')
     session.status=result.get('state','unknown')
@@ -67,16 +95,11 @@ def refresh(db,pid,session,cfg):
     # Partial transcripts never freeze an unfinished meeting as a final protocol.
     if session.meeting_id or result.get('state')!='ended' or result.get('transcription_state')!='complete': return session
     entries=request(cfg,'GET',f'/bots/{session.bot_id}/transcript')
-    if not isinstance(entries,list): raise NotConfigured('Неожиданный формат транскрипта Attendee')
-    lines=[]
-    for entry in entries:
-        text=entry.get('transcription')
-        if not isinstance(text,str): raise NotConfigured('Транскрипт Attendee содержит неподдерживаемый текст')
-        if text.strip(): lines.append(f'[{max(0,float(entry.get("timestamp_ms",0)))/1000:.1f}] {entry.get("speaker_name") or "Участник не определён"}: '+text)
-    transcript='\n'.join(lines)
-    if not transcript.strip(): raise NotConfigured('Транскрипт Attendee пуст; протокол не создан')
+    transcript,timing_note=transcript_text(entries)
     started=time.monotonic()
-    meeting=Meeting(profile_id=pid,title=session.title,transcript=transcript,protocol=agent.protocol(db,pid,session.title,transcript))
+    protocol=agent.protocol(db,pid,session.title,transcript)
+    if timing_note: protocol={**protocol,'timing_note':timing_note}
+    meeting=Meeting(profile_id=pid,title=session.title,transcript=transcript,protocol=protocol)
     db.add(meeting);db.flush();session.meeting_id=meeting.id
     db.add(Usage(profile_id=pid,model='protocol_pipeline',purpose='protocol_pipeline',duration_ms=int((time.monotonic()-started)*1000),cost=0))
     notify_local(db,pid,'protocol-'+meeting.id,'Протокол готов: '+meeting.title,'Получен транскрипт Attendee. Проверьте и утвердите поручения.','meetings')

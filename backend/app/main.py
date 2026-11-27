@@ -228,7 +228,10 @@ def edit_protocol(mid:str,data:agent.Protocol,p:PROFILE,db:DB):
     from .review import review_duplicates
     from .learning import stage_protocol_correction
     stage_protocol_correction(db,p.id,meeting,meeting.protocol)
-    meeting.protocol=review_duplicates(db,p.id,data.model_dump())
+    timing_note=meeting.protocol.get('timing_note')
+    updated=review_duplicates(db,p.id,data.model_dump())
+    if timing_note: updated['timing_note']=timing_note
+    meeting.protocol=updated
     meeting.title=data.title
     for a in db.scalars(select(Action).where(Action.profile_id==p.id,Action.tool=='approve_protocol',Action.status.in_(['pending','queued','blocked','failed']))):
         if a.payload.get('meeting_id')==mid: a.status='rejected'

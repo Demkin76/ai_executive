@@ -31,7 +31,7 @@ def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeyp
         assert meetings_live.dispatch(db,action)['status']=='joining'
         body=calls[0][2]
         assert body['deduplication_key']==action.id
-        assert body['voice_agent_settings']=={'screenshare_url':'https://executive.example.com/api/avatar'}
+        assert body['voice_agent_settings']=={'url' if zoom else 'screenshare_url':'https://executive.example.com/api/avatar'}
         assert body['transcription_settings']=={'meeting_closed_captions':{}}
         assert body.get('zoom_settings')==({'sdk':'web'} if zoom else None)
         assert 'ИИ-помощник' in body['bot_chat_message']['message'] and 'Статус?' in body['bot_chat_message']['message']
@@ -91,3 +91,34 @@ def test_attendee_empty_transcript_never_creates_protocol(ctx,monkeypatch):
         session=MeetingSession(profile_id=pid,title='Пустой',meeting_url='https://zoom.us/j/123',bot_id='bot_empty');db.add(session);db.flush()
         with pytest.raises(integrations.NotConfigured,match='пуст'):attendee.refresh(db,pid,session,{'api_key':'test'})
         assert session.meeting_id is None
+
+
+def test_hosted_zoom_caption_envelope_and_absolute_time_are_normalized(ctx,monkeypatch):
+    client,base,_,profiles=ctx;pid=profiles[0]['id']
+    entries=[{'speaker_name':'ИИ-помощник','timestamp_ms':1795817289969,'transcription':{'transcript':'Лицензии не учтены.'}},
+             {'speaker_name':'ИИ-помощник','timestamp_ms':1795817275843,'transcription':{'transcript':'Уточните требования к облаку.'}}]
+    monkeypatch.setattr(attendee,'request',lambda cfg,method,path:entries if path.endswith('/transcript') else {'state':'ended','transcription_state':'complete'})
+    from app.protocol_delivery import protocol_text
+    with SessionLocal() as db:
+        session=MeetingSession(profile_id=pid,title='Zoom captions',meeting_url='https://zoom.us/j/123',bot_id='bot_captions');db.add(session);db.flush()
+        attendee.refresh(db,pid,session,{'api_key':'test'})
+        meeting=db.get(Meeting,session.meeting_id)
+        assert '[0.0] ИИ-помощник: Уточните требования к облаку.' in meeting.transcript
+        assert '[14.1] ИИ-помощник: Лицензии не учтены.' in meeting.transcript
+        assert 'не от начала видеозаписи' in meeting.protocol['timing_note']
+        assert meeting.protocol['timing_note'] in protocol_text(db,pid,meeting.protocol)
+        note=meeting.protocol['timing_note'];mid=meeting.id;payload={**meeting.protocol,'title':'Исправленный протокол','timing_note':'Подмена временной шкалы'};db.commit()
+    edited=client.put(base+'/meetings/'+mid+'/protocol',json=payload)
+    assert edited.status_code==200 and edited.json()['protocol']['timing_note']==note
+
+
+@pytest.mark.parametrize('entries',[
+    [{'timestamp_ms':float('nan'),'transcription':'text'}],
+    [{'timestamp_ms':-1,'transcription':'text'}],
+    [{'timestamp_ms':False,'transcription':'text'}],
+    [{'transcription':'text'}],
+    [{'timestamp_ms':1,'transcription':{'unknown':'text'}}],
+    [{'timestamp_ms':1,'transcription':'a'},{'timestamp_ms':1795817275843,'transcription':'b'}],
+])
+def test_invalid_caption_metadata_is_not_silently_imported(entries):
+    with pytest.raises(integrations.NotConfigured): attendee.transcript_text(entries)
