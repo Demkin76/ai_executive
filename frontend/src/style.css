@@ -7,3 +7,5 @@
 .protocol-fields{border:0;padding:0;margin:0;min-width:0}.protocol-fields:disabled{opacity:.85}.notification-button{position:relative}.notification-dot{background:#bf583e;color:white;border-radius:10px;padding:1px 6px;font-size:10px}.metrics-panel{margin-top:24px}
 
 .demo-clock{display:flex;gap:12px;align-items:center;padding:16px 20px;margin-bottom:18px;border:1px solid #c49136;border-radius:12px;background:#fff4d6;color:#654612}.demo-clock p{margin:4px 0 0;font-size:13px}
+
+.demo-context{display:flex;align-items:flex-start;gap:12px;padding:16px 20px;margin-bottom:18px;border:1px solid #bcd9cc;border-radius:12px;background:#edf6f1;color:#315c4b}.demo-context>svg{flex-shrink:0;margin-top:2px}.demo-context p{font-size:12px;margin:5px 0}.demo-context small{color:#526d60}.agent-status small{display:block;margin-top:4px;font-size:10px;color:#687d70}.mode-pill.mode-live{background:#fff0eb;border-color:#e0ab97;color:#8a3f29;font-weight:700}.mode-pill.mode-demo{background:#edf6f1;color:#315c4b}

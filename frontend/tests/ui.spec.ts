@@ -5,7 +5,7 @@ async function login(page:Page){await page.goto('/');await page.getByLabel('Па
 async function nav(page:Page,name:string){await page.locator('nav').getByRole('button',{name,exact:true}).click()}
 test('public demo explains unavailable actions before a request',async({page})=>{
  await page.route('**/api/p/*/state',async route=>{const response=await route.fetch();await route.fulfill({response,json:{...await response.json(),public_demo:true}})});
- await login(page);await expect(page.getByRole('button',{name:'Спросить Executive'})).toBeDisabled();
+ await login(page);await expect(page.getByText('Сохранённые результаты модели',{exact:false})).toBeVisible();await expect(page.getByRole('region',{name:'Режим стенда'})).toContainText('без отправок');await expect(page.getByRole('button',{name:'Спросить Executive'})).toBeDisabled();
  await nav(page,'Почта');await expect(page.getByRole('button',{name:'Импорт',exact:true})).toBeDisabled();await expect(page.getByRole('button',{name:'Проверить почту'})).toBeDisabled();
  await nav(page,'Встречи');await expect(page.getByRole('button',{name:'Добавить транскрипцию'})).toBeDisabled();await expect(page.getByRole('button',{name:'Открыть протокол'}).first()).toBeEnabled();
  await nav(page,'Настройки');for(const name of ['Новый профиль','Настроить','Проверить синтез речи','Создать приглашение'])await expect(page.getByRole('button',{name,exact:true}).first()).toBeDisabled();
