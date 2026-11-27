@@ -21,6 +21,7 @@ def test_attendee_lifecycle_awaits_final_transcript_and_imports_once(ctx,monkeyp
     def request(cfg,method,path,body=None):
         calls.append((method,path,body))
         if path=='/bots' and method=='POST': return {'id':'bot_contract','state':'joining'}
+        if path.endswith('/chat_messages'): return {'results':[],'next':None}
         if path.endswith('/transcript'): return [{'speaker_name':'Иван','timestamp_ms':12500,'transcription':'Решение: проверить результат'}]
         return current
     monkeypatch.setattr(attendee,'request',request)
@@ -86,7 +87,7 @@ def test_attendee_errors_keep_uncertain_writes_from_retrying(monkeypatch,status)
 
 def test_attendee_empty_transcript_never_creates_protocol(ctx,monkeypatch):
     _,_,_,profiles=ctx;pid=profiles[0]['id']
-    monkeypatch.setattr(attendee,'request',lambda cfg,method,path:[] if path.endswith('/transcript') else {'state':'ended','transcription_state':'complete'})
+    monkeypatch.setattr(attendee,'request',lambda cfg,method,path:{'results':[],'next':None} if path.endswith('/chat_messages') else [] if path.endswith('/transcript') else {'state':'ended','transcription_state':'complete'})
     with SessionLocal() as db:
         session=MeetingSession(profile_id=pid,title='Пустой',meeting_url='https://zoom.us/j/123',bot_id='bot_empty');db.add(session);db.flush()
         with pytest.raises(integrations.NotConfigured,match='пуст'):attendee.refresh(db,pid,session,{'api_key':'test'})
@@ -97,7 +98,7 @@ def test_hosted_zoom_caption_envelope_and_absolute_time_are_normalized(ctx,monke
     client,base,_,profiles=ctx;pid=profiles[0]['id']
     entries=[{'speaker_name':'ИИ-помощник','timestamp_ms':1795817289969,'transcription':{'transcript':'Лицензии не учтены.'}},
              {'speaker_name':'ИИ-помощник','timestamp_ms':1795817275843,'transcription':{'transcript':'Уточните требования к облаку.'}}]
-    monkeypatch.setattr(attendee,'request',lambda cfg,method,path:entries if path.endswith('/transcript') else {'state':'ended','transcription_state':'complete'})
+    monkeypatch.setattr(attendee,'request',lambda cfg,method,path:{'results':[],'next':None} if path.endswith('/chat_messages') else entries if path.endswith('/transcript') else {'state':'ended','transcription_state':'complete'})
     from app.protocol_delivery import protocol_text
     with SessionLocal() as db:
         session=MeetingSession(profile_id=pid,title='Zoom captions',meeting_url='https://zoom.us/j/123',bot_id='bot_captions');db.add(session);db.flush()
@@ -122,3 +123,37 @@ def test_hosted_zoom_caption_envelope_and_absolute_time_are_normalized(ctx,monke
 ])
 def test_invalid_caption_metadata_is_not_silently_imported(entries):
     with pytest.raises(integrations.NotConfigured): attendee.transcript_text(entries)
+
+
+def test_chat_pagination_preserves_human_reply_and_rejects_foreign_next(monkeypatch):
+    rows=[{'id':'m1','text':'Уточните срок','timestamp_ms':'1795817275843','sender_name':'Executive'}, {'id':'m2','text':'Анна Смирнова подготовит требования 2026-12-10T18:00:00+03:00.','timestamp_ms':'1795817289969','sender_name':'Руководитель'}]
+    calls=[]
+    def pages(cfg,method,path):
+        calls.append(path)
+        return {'results':[rows[1]],'next':None} if 'cursor=' in path else {'results':[rows[0]],'next':'https://app.attendee.dev/api/v1/bots/bot_chat/chat_messages?cursor=two'}
+    monkeypatch.setattr(attendee,'request',pages)
+    text=attendee.chat_text({'api_key':'test'},'bot_chat')
+    assert rows[1]['text'] in text and 'Руководитель:' in text and 'чат UTC' in text and len(calls)==2
+    monkeypatch.setattr(attendee,'request',lambda *a:{'results':[],'next':'https://untrusted.example/api?cursor=secret'})
+    with pytest.raises(integrations.NotConfigured,match='Неожиданный адрес'): attendee.chat_text({'api_key':'test'},'bot_chat')
+
+
+def test_human_chat_is_source_for_final_protocol_and_never_auto_approved(ctx,monkeypatch):
+    from app.models import Approval
+    _,_,_,profiles=ctx;pid=profiles[0]['id']
+    reply='Поручение: Проверить требования к облаку | Анна Смирнова | 2026-12-10'
+    def response(cfg,method,path):
+        if path.endswith('/chat_messages'):return {'results':[{'id':'answer','text':reply,'timestamp_ms':'1795817289969','sender_name':'Руководитель'}],'next':None}
+        if path.endswith('/transcript'):return [{'speaker_name':'Executive','timestamp_ms':1795817275843,'transcription':'Уточните ответственного и срок.'}]
+        return {'state':'ended','transcription_state':'complete'}
+    monkeypatch.setattr(attendee,'request',response)
+    observed=[]
+    monkeypatch.setattr(attendee.agent,'protocol',lambda db,pid,title,source:observed.append(source) or {'title':title,'tasks':[]})
+    with SessionLocal() as db:
+        s=MeetingSession(profile_id=pid,title='Ответ человека',meeting_url='https://zoom.us/j/123',bot_id='bot_chat');db.add(s);db.flush()
+        attendee.refresh(db,pid,s,{'api_key':'test'})
+        m=db.get(Meeting,s.meeting_id)
+        assert reply in observed[0] and reply in m.transcript and m.status=='draft'
+        assert 'абсолютное время UTC' in m.protocol['timing_note']
+        assert not db.scalars(select(Approval)).all()
+        attendee.refresh(db,pid,s,{'api_key':'test'});assert len(observed)==1

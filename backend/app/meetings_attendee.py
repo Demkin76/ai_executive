@@ -3,7 +3,8 @@ import html
 import json
 import time
 import math
-from urllib.parse import urlparse
+from urllib.parse import urlparse,parse_qs,urlencode
+from datetime import datetime,timezone
 import httpx
 from .config import settings
 from .integrations import NotConfigured, DeliveryUnknown
@@ -91,6 +92,44 @@ def transcript_text(entries):
     return '\n'.join(([note] if note else [])+lines),note
 
 
+def chat_text(cfg,bot_id):
+    """Read all pages without forwarding credentials to a provider-supplied URL."""
+    path=f'/bots/{bot_id}/chat_messages';cursor=None;seen=set();messages={};size=0
+    for _ in range(50):
+        result=request(cfg,'GET',path+('?' + urlencode({'cursor':cursor}) if cursor else ''))
+        if not isinstance(result,dict) or not isinstance(result.get('results'),list):
+            raise NotConfigured('Некорректный список сообщений чата Attendee')
+        for item in result['results']:
+            if not isinstance(item,dict) or not isinstance(item.get('id'),str) or not isinstance(item.get('text'),str):
+                raise NotConfigured('Некорректное сообщение чата Attendee')
+            raw=item.get('timestamp_ms')
+            try:
+                if isinstance(raw,bool): raise ValueError()
+                stamp=float(raw) / 1000 if raw is not None else float(item['timestamp'])
+                if not math.isfinite(stamp) or stamp<1_000_000_000: raise ValueError()
+                when=datetime.fromtimestamp(stamp,timezone.utc).isoformat()
+            except (ValueError,TypeError,KeyError,OverflowError,OSError) as exc:
+                raise NotConfigured('Чат Attendee: нет корректного времени сообщения') from exc
+            author=item.get('sender_name') or 'Автор не определён'
+            if not isinstance(author,str): raise NotConfigured('Некорректный автор сообщения')
+            text=html.unescape(item['text']).strip()
+            if text and item['id'] not in messages:
+                size+=len(text)
+                if size>180000: raise NotConfigured('Чат превышает лимит; частичный протокол не создаётся')
+                messages[item['id']]=(stamp,f'[чат UTC {when}] {author.replace(chr(10)," ").replace(chr(13)," ")}: {text}')
+        next_page=result.get('next')
+        if not next_page: break
+        if not isinstance(next_page,str): raise NotConfigured('Некорректная пагинация чата')
+        parsed=urlparse(next_page)
+        if parsed.scheme!='https' or parsed.netloc!='app.attendee.dev' or parsed.path.rstrip('/')!='/api/v1'+path:
+            raise NotConfigured('Неожиданный адрес страницы чата')
+        cursors=parse_qs(parsed.query).get('cursor',[])
+        if len(cursors)!=1 or not cursors[0] or cursors[0] in seen: raise NotConfigured('Повтор страницы чата')
+        cursor=cursors[0];seen.add(cursor)
+    else: raise NotConfigured('Слишком много страниц чата; частичный протокол не создаётся')
+    return '\n'.join(line for _,line in sorted(messages.values()))
+
+
 def refresh(db,pid,session,cfg):
     result=request(cfg,'GET',f'/bots/{session.bot_id}')
     session.status=result.get('state','unknown')
@@ -98,13 +137,23 @@ def refresh(db,pid,session,cfg):
     # Partial transcripts never freeze an unfinished meeting as a final protocol.
     if session.meeting_id or result.get('state')!='ended' or result.get('transcription_state')!='complete': return session
     entries=request(cfg,'GET',f'/bots/{session.bot_id}/transcript')
-    transcript,timing_note=transcript_text(entries)
+    chat=chat_text(cfg,session.bot_id)
+    if entries:
+        transcript,timing_note=transcript_text(entries)
+    elif chat:
+        transcript='';timing_note='Звуковая транскрипция пуста. Протокол основан на сообщениях чата.'
+    else:
+        raise NotConfigured('Транскрипт и чат пусты; протокол не создан')
+    if chat:
+        transcript+='\n\nСообщения чата встречи (UTC; не таймкоды видеозаписи):\n'+chat
+        timing_note=(timing_note+' Сообщения чата имеют абсолютное время UTC; это не таймкоды видеозаписи.').strip()
+    if len(transcript)>200000: raise NotConfigured('Источник превышает лимит; частичный протокол не создаётся')
     started=time.monotonic()
     protocol=agent.protocol(db,pid,session.title,transcript)
     if timing_note: protocol={**protocol,'timing_note':timing_note}
     meeting=Meeting(profile_id=pid,title=session.title,transcript=transcript,protocol=protocol)
     db.add(meeting);db.flush();session.meeting_id=meeting.id
     db.add(Usage(profile_id=pid,model='protocol_pipeline',purpose='protocol_pipeline',duration_ms=int((time.monotonic()-started)*1000),cost=0))
-    notify_local(db,pid,'protocol-'+meeting.id,'Протокол готов: '+meeting.title,'Получен транскрипт Attendee. Проверьте и утвердите поручения.','meetings')
+    notify_local(db,pid,'protocol-'+meeting.id,'Протокол готов: '+meeting.title,'Получены материалы Attendee (субтитры и доступный чат). Проверьте и утвердите поручения.','meetings')
     audit(db,pid,'live_protocol','completed','Получен транскрипт Attendee; протокол ожидает утверждения')
     return session
