@@ -156,6 +156,12 @@ def source_evidence(transcript,evidence):
 def evidence_timestamp(transcript,evidence):
     """Anchor the beginning of a verified quote, not a later or preceding segment."""
     if not evidence.strip() or evidence not in transcript: return None
+    # Chat messages carry absolute UTC timestamps, never audio offsets.
+    if transcript.count(evidence)==1:
+        start=transcript.index(evidence)
+        prefix=transcript[:start]
+        chat_header=prefix.rfind('Сообщения чата встречи (UTC; не таймкоды видеозаписи):')
+        if chat_header>=0 or re.search(r'(?m)^\[чат UTC [^\]]+\]',prefix+evidence): return None
     pattern=r'(?:\[?(?P<clock>\d{1,2}:\d{2}(?::\d{2})?)\]?|\[(?P<seconds>\d{1,9}(?:\.\d{1,6})?)\])(?=\s|$)'
     def label(match):
         if match['clock']: return '['+match['clock']+']'
@@ -185,7 +191,8 @@ def protocol(db,pid,title,transcript):
         return combined
     employees=db.scalars(select(Employee).where(Employee.profile_id==pid)).all()
     if llm_enabled(db,pid):
-        raw=generate(db,pid,'protocol','Составь полный протокол встречи: основные темы, явно названные участники, принятые решения, договорённости, риски, открытые вопросы и поручения. '
+        raw=generate(db,pid,'protocol','Составь полный протокол встречи: основные темы, участники, чьё присутствие подтверждено, принятые решения, договорённости, риски, открытые вопросы и поручения. '
+            'Упоминание человека как исполнителя не означает его присутствие. Авторы реплик чата являются участниками, их имена сохраняй дословно. '
             'Не ограничивай результат списком поручений. Заполняй каждый раздел по содержанию источника; если данных нет, оставляй пустой список. '
             'Не превращай обсуждённый вариант в принятое решение. Извлеки только подтверждённые цитатами поручения. evidence — непрерывная точная подстрока transcript: копируй дословно, не исправляй речь, пунктуацию, пробелы и переносы строк, не соединяй разные реплики. '
             'due_at — null, если в самой цитате нет явных даты YYYY-MM-DD, времени и часового пояса. Не придумывай год или срок по названию файла, относительным словам или текущей дате. '
@@ -219,6 +226,9 @@ def protocol(db,pid,title,transcript):
         obj.date=next(iter(values('Дата')),None)
     if obj.date and obj.date not in transcript: obj.date=None
     obj.participants=[name for name in obj.participants if name.casefold() in transcript.casefold()]
+    if 'Сообщения чата встречи (UTC; не таймкоды видеозаписи):' in transcript:
+        # Provider-attributed material: people mentioned inside messages are not attendees.
+        obj.participants=list(dict.fromkeys(re.findall(r'(?m)^\[(?:\d+(?:\.\d+)?|чат UTC [^\]]+)\] ([^\n:]+):',transcript)))
     known={e.id for e in employees}
     for task in obj.tasks:
         if not task.evidence.strip() or task.evidence not in transcript: raise ValueError('Не найдена точная цитата поручения в источнике')

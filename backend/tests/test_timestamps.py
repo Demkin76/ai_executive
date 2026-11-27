@@ -24,3 +24,20 @@ def test_protocol_edit_recomputes_timestamp(ctx):
     result=c.put(b+'/meetings/'+m['id']+'/protocol',json=protocol)
     assert result.status_code==200
     assert result.json()['protocol']['tasks'][0]['timestamp']=='[00:07:45]'
+
+
+def test_chat_evidence_never_inherits_audio_time(ctx):
+    from app import agent
+    from app.db import SessionLocal
+    c,b,_,profiles=ctx
+    reply='Поручение: Подготовить требования | Алексей Новиков | 2026-11-28'
+    source='[8.0] Executive: Кто подготовит требования?\n\nСообщения чата встречи (UTC; не таймкоды видеозаписи):\n[чат UTC 2026-11-27T23:50:51+00:00] test: '+reply
+    assert evidence_timestamp(source,reply) is None
+    assert evidence_timestamp(source,'Кто подготовит требования?')=='[00:00:08]'
+    with SessionLocal() as db:
+        result=agent.protocol(db,profiles[0]['id'],'Чат',source)
+    assert result['participants']==['Executive','test']
+    assert result['tasks'][0]['timestamp'] is None
+    m=c.post(b+'/meetings',json={'title':'Чат','transcript':source}).json()
+    updated=c.put(b+'/meetings/'+m['id']+'/protocol',json={**m['protocol'],'tasks':[{**m['protocol']['tasks'][0],'timestamp':'[00:00:08]'}]})
+    assert updated.status_code==200 and updated.json()['protocol']['tasks'][0]['timestamp'] is None
