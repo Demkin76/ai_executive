@@ -103,3 +103,25 @@ def test_correction_remembers_edit_at_end_of_long_document():
     correction=correction_example('protocol',prefix+'Обещаем завтра.',prefix+'Срок требует подтверждения.')
     assert 'Обещаем завтра.' in correction['before']
     assert 'Срок требует подтверждения.' in correction['after']
+
+
+def test_imported_mail_analysis_applies_only_enabled_safe_rule(ctx,monkeypatch):
+    from app import agent
+    from app.models import Approval
+    c,b,_,profiles=ctx
+    c.post(b+'/outlook/stub')
+    c.post(b+'/rules',json={'name':'Подтверждение получения дашборда','sender':'report@example.invalid','subject_contains':'Дашборд','reply_template':'Спасибо, обновление получено.','enabled':True})
+    def analyze(db,pid,mail):mail.status='review';mail.category='information';mail.draft='Черновик модели'
+    monkeypatch.setattr(agent,'analyze_mail',analyze)
+    with SessionLocal() as db:
+        safe=Email(profile_id=profiles[0]['id'],message_id='rule-safe',sender='report@example.invalid',subject='Дашборд обновлён',body='Показатели обновлены.')
+        sensitive=Email(profile_id=profiles[0]['id'],message_id='rule-critical',sender='report@example.invalid',subject='Дашборд бюджета',body='Согласуйте бюджет 600 тысяч рублей.')
+        db.add_all([safe,sensitive]);db.commit();safe_id=safe.id;critical_id=sensitive.id
+    assert c.post(b+'/emails/'+safe_id+'/analyze').json()['status']=='simulated'
+    c.post(b+'/emails/'+critical_id+'/analyze')
+    assert c.post(b+'/emails/'+safe_id+'/analyze').json()['status']=='simulated'
+    with SessionLocal() as db:
+        actions=db.scalars(select(Action).where(Action.tool=='send_email')).all()
+        assert len(actions)==1 and actions[0].payload['email_id']==safe_id
+        assert actions[0].payload['body']=='Спасибо, обновление получено.' and actions[0].attempts==1
+        assert db.scalar(select(Approval).where(Approval.action_id==actions[0].id)).approved_by.startswith('rule:')

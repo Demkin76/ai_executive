@@ -171,7 +171,11 @@ def sync_mail(p:PROFILE,db:DB):
     return import_emails([MailInput.model_validate(x) for x in raw],p,db)
 @app.post('/api/p/{pid}/emails/{eid}/analyze')
 def analyze_email(eid:str,p:PROFILE,db:DB):
-    mail=scoped(db,Email,p.id,eid);agent.analyze_mail(db,p.id,mail);db.commit();return serialize(mail)
+    mail=scoped(db,Email,p.id,eid)
+    if mail.status in ('sent','simulated'): return serialize(mail)
+    agent.analyze_mail(db,p.id,mail)
+    from .policies import auto_mail
+    auto_mail(db,p.id,mail);db.commit();drain(db,p.id);return serialize(mail)
 @app.post('/api/p/{pid}/emails/{eid}/reply')
 def reply_email(eid:str,data:Reply,p:PROFILE,db:DB):
     mail=scoped(db,Email,p.id,eid)
