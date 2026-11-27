@@ -276,7 +276,7 @@ def configure(kind:str,data:IntegrationInput,p:PROFILE,db:DB):
     if kind=='llm' and data.config.get('fallback_model'): integrations.validate_endpoint(data.config.get('fallback_base_url','http://localhost:11434/v1'),True)
     for field in ('input_price','output_price','stt_price_minute','tts_price_million'):
         if data.config.get(field) is not None and float(data.config[field])<0: raise HTTPException(422,'Цена не может быть отрицательной')
-    if kind=='calendar' and data.config.get('provider')!='outlook': integrations.validate_endpoint(data.config.get('url',''))
+    if kind=='calendar' and data.config.get('provider') not in ('outlook','local'): integrations.validate_endpoint(data.config.get('url',''))
     if kind=='outlook':
         from uuid import UUID
         try: client_id=str(UUID(data.config.get('client_id','')))
@@ -335,6 +335,7 @@ def outlook_use(p:PROFILE,db:DB):
 def sync_calendar(p:PROFILE,db:DB):
     try:
         cfg=integrations.config_for(db,p.id,'calendar')
+        if cfg.get('provider')=='local': return {'imported':0,'message':'Встроенный календарь: внешняя синхронизация не требуется'}
         if cfg.get('provider')=='outlook':
             from .outlook import sync_calendar as graph_sync
             return graph_sync(db,p.id,cfg)

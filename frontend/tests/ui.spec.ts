@@ -62,3 +62,8 @@ test('Outlook stub needs no Microsoft login and exposes saved test letters',asyn
  await login(page);await nav(page,'Настройки');await page.locator('.integration-card').filter({hasText:'Outlook · Microsoft'}).getByRole('button',{name:'Настроить'}).click();await page.getByRole('button',{name:'Использовать заглушку Outlook',exact:true}).click();expect(selected).toBe(true);expect(microsoft).toBe(false);
  await nav(page,'Почта');await page.getByRole('button',{name:'Открыть тестовое письмо'}).click();await expect(page.locator('.modal')).toContainText('Реальной отправки не будет');await expect(page.locator('.modal')).toContainText('Полный тестовый протокол');await expect(page.locator('.modal').getByRole('button',{name:'Подтвердить исполнение'})).toHaveCount(0);
 });
+
+test('built-in calendar configuration needs no external credentials',async({page})=>{
+ let chosen:any;await page.route('**/api/p/*/integrations/calendar',r=>{chosen=r.request().postDataJSON();return r.fulfill({json:{status:'not_checked'}})});
+ await login(page);await nav(page,'Настройки');await page.locator('.integration-card').filter({has:page.getByRole('heading',{name:'Календарь',exact:true})}).getByRole('button',{name:'Настроить'}).click();await page.getByRole('button',{name:'Использовать встроенный календарь'}).click();expect(chosen).toEqual({config:{provider:'local'},secrets:{}});
+});

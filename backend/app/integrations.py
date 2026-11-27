@@ -15,6 +15,10 @@ from .config import settings
 class NotConfigured(Exception): pass
 class DeliveryUnknown(Exception): pass
 
+def calendar_delivery(db,pid):
+    row=db.scalar(select(Integration).where(Integration.profile_id==pid,Integration.kind=='calendar'))
+    return 'local' if row and row.config.get('provider')=='local' else 'external'
+
 def mail_delivery(db,pid):
     row=db.scalar(select(Integration).where(Integration.profile_id==pid,Integration.kind=='email'))
     return 'outlook_stub' if row and row.config.get('provider')=='outlook_stub' else 'external'
@@ -142,6 +146,8 @@ def calendar_write(cfg,payload,op_id):
     return {'uid':uid,'delivery':'saved'}
 
 def test_connection(kind,cfg):
+    if kind=='calendar' and cfg.get('provider')=='local':
+        return {'message':'Встроенный календарь Executive: события сохраняются в профиле. Внешней синхронизации нет.'}
     if kind=='email' and cfg.get('provider')=='outlook_stub':
         return {'delivery':'simulated','message':'Заглушка Outlook готова. Письма сохраняются в Executive; Microsoft не подключён.'}
     if cfg.get('provider')=='outlook':
@@ -202,10 +208,12 @@ def send_invite(cfg,payload,op_id):
     ev=Event();ev.add('uid',payload['uid']);ev.add('summary',payload['title'])
     ev.add('dtstart',datetime.fromisoformat(payload['start']));ev.add('dtend',datetime.fromisoformat(payload['end']))
     ev.add('dtstamp',datetime.now(timezone.utc));ev.add('sequence',int(datetime.now(timezone.utc).timestamp()))
-    ev.add('organizer',vCalAddress('mailto:'+cfg['email']))
+    ev.add('organizer',vCalAddress('mailto:'+('executive@example.invalid' if cfg.get('provider')=='outlook_stub' else cfg['email'])))
     if method=='CANCEL': ev.add('status','CANCELLED')
     attendee=vCalAddress('mailto:'+payload['to']);attendee.params['RSVP']='TRUE';attendee.params['PARTSTAT']='NEEDS-ACTION';ev.add('attendee',attendee)
     ev.add('description','Встреча подготовлена ИИ-помощником Executive и утверждена руководителем.');cal.add_component(ev)
+    if cfg.get('provider')=='outlook_stub':
+        return {'delivery':'simulated','provider':'outlook_stub','to':payload['to'],'subject':payload['title'],'body':'Тестовое приглашение: '+payload['title'],'ics':cal.to_ical().decode(),'uid':payload['uid'],'message':'Приглашение сохранено локально. Во внешний сервис ничего не отправлено.'}
     msg=EmailMessage();msg['From']=cfg['email'];msg['To']=payload['to'];msg['Subject']=('Отмена приглашения: ' if method=='CANCEL' else 'Приглашение: ')+payload['title'];msg['Message-ID']=f'<executive-{op_id}@{cfg["email"].split("@")[-1]}>'
     msg.set_content(('Ваше приглашение отменено.\n' if method=='CANCEL' else '')+f'{payload["title"]}\n{payload["start"]} — {payload["end"]}\n\nПодготовлено ИИ-помощником Executive, утверждено руководителем.')
     msg.add_alternative(cal.to_ical().decode(),subtype='calendar',params={'method':method})

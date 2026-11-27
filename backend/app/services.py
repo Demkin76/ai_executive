@@ -80,7 +80,7 @@ def create_task(db,pid,data):
 TOOLS={'approve_protocol','send_email','create_task','notify','calendar','risk_response','join_meeting','meeting_message','leave_meeting','avatar_speak','send_invite','change_deadline'}
 def prepare_action(db,pid,tool,payload,reason,key=None):
     if tool not in TOOLS: raise HTTPException(400,'Инструмент не разрешён')
-    if tool=='send_email' and 'mail_delivery' not in payload:
+    if tool in ('send_email','send_invite') and 'mail_delivery' not in payload:
         payload={**payload,'mail_delivery':integrations.mail_delivery(db,pid)}
     if tool=='create_task':
         payload=TaskInput.model_validate(payload).model_dump(); validate_employee(db,pid,payload.get('employee_id'))
@@ -89,6 +89,8 @@ def prepare_action(db,pid,tool,payload,reason,key=None):
             from .review import candidates
             exact=next((t for t in candidates(db,pid,payload['title'],payload.get('employee_id')) if t['exact']),None)
             if exact: payload['duplicate_of']=exact['id'];reason+=' Существующее поручение будет связано с новым источником; его срок и статус не изменятся.'
+    if tool in ('calendar','create_task','approve_protocol','change_deadline','risk_response'):
+        payload={**payload,'calendar_delivery':payload.get('calendar_delivery',integrations.calendar_delivery(db,pid)),'mail_delivery':payload.get('mail_delivery',integrations.mail_delivery(db,pid))}
     h=digest({'tool':tool,'payload':payload})
     key=key or h
     old=db.scalar(select(Action).where(Action.profile_id==pid,Action.idempotency_key==key))
@@ -100,6 +102,7 @@ def prepare_action(db,pid,tool,payload,reason,key=None):
     return action
 
 def prepare_calendar_change(db,pid,event,payload,reason):
+    payload={**payload,'calendar_delivery':integrations.calendar_delivery(db,pid),'mail_delivery':integrations.mail_delivery(db,pid)}
     payload={**payload,'cancelled_attendees':[email for email in event.attendees if email not in payload.get('attendees',[])]}
     previous=[a for a in db.scalars(select(Action).where(Action.profile_id==pid,Action.tool=='calendar')) if a.payload.get('event_id')==event.id]
     if any(a.status in ('queued','running','unknown') for a in previous):
@@ -131,6 +134,9 @@ def approve(db,pid,aid,expected_hash,actor):
     db.commit(); return execute(db,aid)
 
 def child_action(db,parent,tool,payload,key):
+    if tool=='calendar':
+        payload={**payload,'calendar_delivery':parent.payload.get('calendar_delivery','external'),'mail_delivery':parent.payload.get('mail_delivery','external')}
+    if tool=='send_invite': payload={**payload,'mail_delivery':parent.payload.get('mail_delivery','external')}
     child=prepare_action(db,parent.profile_id,tool,payload,'Входит в утверждённое действие '+parent.id,key)
     if child.status=='pending':
         approval=db.scalar(select(Approval).where(Approval.action_id==parent.id))
@@ -229,7 +235,7 @@ def execute(db,aid):
                     deliveries.append(child.id)
             result={'task_ids':ids,'distribution_action_ids':deliveries}
         elif action.tool=='create_task':
-            task,new=create_task(db,pid,p)
+            task,new=create_task(db,pid,{k:v for k,v in p.items() if k not in ('calendar_delivery','mail_delivery')})
             if new: task_effects(db,action,task)
             result={'task_id':task.id,'created':new}
         elif action.tool=='change_deadline':
@@ -257,13 +263,19 @@ def execute(db,aid):
             result=dispatch(db,action)
         else:
             # Demo sink is explicit and leaves verifiable local artifacts, never claims delivery.
-            if action.tool=='send_email' and p.get('mail_delivery')=='outlook_stub':
+            if action.tool=='calendar' and p.get('calendar_delivery')=='local':
+                result={'delivery':'saved_locally','uid':p.get('uid') or 'executive-'+aid,'message':'Событие сохранено во встроенном календаре Executive.'}
+            elif action.tool=='send_invite' and p.get('mail_delivery')=='outlook_stub':
+                simulated=True;result=integrations.send_invite({'provider':'outlook_stub'},p,aid)
+            elif action.tool=='send_email' and p.get('mail_delivery')=='outlook_stub':
                 simulated=True
                 result={'delivery':'simulated','provider':'outlook_stub','message':'Заглушка Outlook: письмо сохранено только в Executive. Во внешний сервис ничего не отправлено.','to':p['to'],'subject':p['subject'],'body':p['body']}
             elif settings().mode=='DEMO' and not settings().external_actions_enabled:
                 simulated=True; result={'delivery':'simulated','message':'Тестовый адаптер. Во внешний сервис ничего не отправлено.'}
             else:
-                if action.tool=='send_email' and integrations.mail_delivery(db,pid)=='outlook_stub':
+                if action.tool=='calendar' and integrations.calendar_delivery(db,pid)=='local':
+                    raise integrations.NotConfigured('Календарь изменился. Подготовьте новое подтверждение для встроенного календаря.')
+                if action.tool in ('send_email','send_invite') and integrations.mail_delivery(db,pid)=='outlook_stub':
                     raise integrations.NotConfigured('Режим почты изменился. Подготовьте новое подтверждение с заглушкой Outlook.')
                 external_gate(p,action.tool)
                 dispatched=True
@@ -282,9 +294,9 @@ def execute(db,aid):
                 saved_uid=result.get('uid') or p.get('uid') or 'executive-'+aid
                 existing=db.scalar(select(CalendarEvent).where(CalendarEvent.profile_id==pid,CalendarEvent.id==p.get('event_id'))) if p.get('event_id') else None
                 if existing:
-                    existing.uid=saved_uid;existing.title=p['title']; existing.start=p['start']; existing.end=p['end']; existing.status='simulated' if simulated else 'synced';existing.attendees=p.get('attendees',[])
+                    existing.uid=saved_uid;existing.title=p['title']; existing.start=p['start']; existing.end=p['end']; existing.status='local' if p.get('calendar_delivery')=='local' else 'simulated' if simulated else 'synced';existing.attendees=p.get('attendees',[])
                 elif not db.scalar(select(CalendarEvent).where(CalendarEvent.profile_id==pid,CalendarEvent.uid==saved_uid)):
-                    db.add(CalendarEvent(profile_id=pid,uid=saved_uid,title=p['title'],start=p['start'],end=p['end'],task_id=p.get('task_id'),attendees=p.get('attendees',[]),status='simulated' if simulated else 'synced'))
+                    db.add(CalendarEvent(profile_id=pid,uid=saved_uid,title=p['title'],start=p['start'],end=p['end'],task_id=p.get('task_id'),attendees=p.get('attendees',[]),status='local' if p.get('calendar_delivery')=='local' else 'simulated' if simulated else 'synced'))
                 for recipient in ([] if result.get('invitations_sent') else p.get('attendees',[])):
                     child_action(db,action,'send_invite',{**p,'to':recipient,'uid':p.get('uid') or 'executive-'+aid},'invite-'+aid+'-'+digest(recipient)[:12])
                 for recipient in ([] if result.get('invitations_sent') else p.get('cancelled_attendees',[])):
