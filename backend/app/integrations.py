@@ -88,11 +88,12 @@ def send_mail(cfg,payload,op_id):
 
 def telegram_send(cfg,payload):
     import telebot
+    from .telegram_text import message_chunks
     bot=telebot.TeleBot(cfg['token'],threaded=False)
     try:
         text=payload['text'];ids=[]
-        for offset in range(0,max(1,len(text)),1900):
-            result=bot.send_message(payload['chat_id'],text[offset:offset+1900]+'\n\n🤖 ИИ-помощник Executive')
+        for chunk in message_chunks(text):
+            result=bot.send_message(payload['chat_id'],chunk+'\n\n🤖 ИИ-помощник Executive')
             ids.append(result.message_id)
         return {'message_id':ids[-1],'message_ids':ids}
     except Exception as exc: raise DeliveryUnknown('Telegram: требуется проверка доставки') from exc

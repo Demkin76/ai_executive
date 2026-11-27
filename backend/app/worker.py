@@ -10,6 +10,7 @@ from .services import scan_risks,drain,prepare_action,approve,audit,snapshot
 from .integrations import config_for,fetch_mail
 from .config import settings
 from .security import digest
+from .telegram_text import message_chunks
 from .policies import auto_mail,authorize_notification_rule
 logger=logging.getLogger('executive.worker')
 
@@ -102,7 +103,7 @@ def build_telegram_bot(pid):
         if not settings().external_actions_enabled: return
         if settings().mode=='DEMO' and str(chat_id) not in {x.strip() for x in settings().allowed_recipients.split(',')}: return
         try:
-            chunks=[text[i:i+1900] for i in range(0,len(text),1900)] or ['']
+            chunks=message_chunks(text)
             for index,chunk in enumerate(chunks):
                 bot.send_message(chat_id,chunk+'\n\n🤖 ИИ-помощник Executive',reply_markup=markup if index==len(chunks)-1 else None)
         except Exception as exc:
