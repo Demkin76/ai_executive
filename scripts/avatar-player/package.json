@@ -1,0 +1,1 @@
+{"name":"executive-avatar-player","private":true,"version":"0.1.0","type":"module","scripts":{"build":"vite build"},"dependencies":{"livekit-client":"2.25.0"},"devDependencies":{"vite":"6.4.6"}}
